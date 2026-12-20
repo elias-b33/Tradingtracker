@@ -3,7 +3,9 @@ import { REGIME_THRESHOLDS } from "./analysis.ts";
 import type { CheckOutcome, HoldoutOutcome } from "./check.ts";
 import type { PerformanceSummary, TradeSummary } from "./metrics.ts";
 import {
+  MATCH_RULES,
   PAPER_MONTHLY,
+  PAPER_MONTHS,
   PAPER_SAMPLE_END,
   PAPER_SOURCE,
   PAPER_YEARLY,
@@ -329,7 +331,7 @@ const MATCH_WORDS: Record<MatchVerdict, string> = {
   close: "close",
   rough: "rough",
   mismatch: "no match",
-  "too little data": "too few years",
+  "too little data": "too few months",
 };
 
 function monthName(yearMonth: string): string {
@@ -345,42 +347,77 @@ function points(x: number): string {
   return Number.isFinite(x) ? `${(x * 100).toFixed(1)} points` : "n/a";
 }
 
+function corr(x: number): string {
+  return Number.isFinite(x) ? x.toFixed(2) : "n/a";
+}
+
 function replicationVerdict(outcome: ReplicationOutcome): string {
   const { best, defaultVariant } = outcome;
-  switch (best.score.verdict) {
+  const m = best.months;
+  const level = `average month ${pct(m.oursMean)} here against ${pct(m.paperMean)} in the paper`;
+  switch (m.verdict) {
     case "too little data":
-      return `**Too few years to compare.** At least 4 full years must overlap the paper's table (${Object.keys(PAPER_YEARLY)[0]}-${Object.keys(PAPER_YEARLY).at(-1)}); there are ${best.score.years}. Fetch from 2016 with \`--from 2016-01-01\`.`;
+      return `**Too few months to compare.** At least ${MATCH_RULES.minMonths} full months must overlap the paper's table (January 2016 to January 2025); there are ${m.months}. Fetch from 2016 with \`--from 2016-01-01\`.`;
     case "mismatch":
-      return "**Not reproduced.** Neither reading tracks the paper's yearly returns. Either this code differs from the paper somewhere, or the published results depend on something the paper does not describe. Do not trust the `check` results until this is understood.";
+      return `**Not reproduced.** Neither reading tracks the paper's monthly returns (best correlation ${corr(m.correlation)} over ${m.months} months). Either this code differs from the paper somewhere, or the published results depend on something the paper does not describe. Do not trust the \`check\` results until this is understood.`;
     default: {
-      const strength = best.score.verdict === "close" ? "closely" : "roughly";
       const which =
         best === defaultVariant
           ? "with this tool's default reading"
           : `best with the other reading (${best.description})`;
-      const rough =
-        best.score.verdict === "rough"
-          ? " Same direction in most years, but with sizable gaps: look at the years that differ most before trusting `check`."
-          : "";
+      const detail =
+        m.verdict === "close"
+          ? ""
+          : m.correlation >= MATCH_RULES.closeCorrelation
+            ? " It moves with the paper month by month but earns a different amount; look for a difference in costs or sizing before trusting `check`."
+            : " It goes up and down with the paper far more often than chance, but not closely; look at the months that differ most before trusting `check`.";
       const other =
         best === defaultVariant
           ? ""
           : " To test that reading in `check`, add `--stop-check minute` (a new variant).";
-      return `**Reproduced ${strength}** ${which}.${rough}${other}`;
+      return `**Reproduced ${m.verdict === "close" ? "closely" : "roughly"}** ${which}: monthly correlation ${corr(m.correlation)} over ${m.months} months, ${level}.${detail}${other}`;
     }
   }
 }
 
 function variantRow(v: ReplicationVariant): string[] {
+  const m = v.months;
   return [
     v.description,
-    String(v.score.years),
-    v.score.years ? `${v.score.signAgree} of ${v.score.years}` : "n/a",
-    points(v.score.medianGap),
-    Number.isFinite(v.score.correlation) ? v.score.correlation.toFixed(2) : "n/a",
+    String(m.months),
+    corr(m.correlation),
+    m.months ? `${((m.signAgree / m.months) * 100).toFixed(0)}%` : "n/a",
+    `${pct(m.oursMean, 2)} / ${pct(m.paperMean, 2)}`,
+    v.years.years ? `${v.years.signAgree} of ${v.years.years}` : "n/a",
     pct(v.summary.cagr),
     v.summary.sharpe.toFixed(2),
-    MATCH_WORDS[v.score.verdict],
+    MATCH_WORDS[m.verdict],
+  ];
+}
+
+const PAPER_MONTHS_COUNT = Object.keys(PAPER_MONTHS).length;
+
+/** The months where a reading differs most from the paper, to start any investigation. */
+function largestGaps(v: ReplicationVariant, isDefault: boolean): string[] {
+  const rows = [...v.monthly]
+    .filter(([month]) => PAPER_MONTHS[month] !== undefined)
+    .map(([month, ret]) => ({ month, ret, paper: PAPER_MONTHS[month] }))
+    .sort((a, b) => Math.abs(b.ret - b.paper) - Math.abs(a.ret - a.paper))
+    .slice(0, 8);
+  if (!rows.length) return [];
+  return [
+    `## Months that differ most (${isDefault ? "default" : "closest"} reading)`,
+    "",
+    table(
+      ["Month", "Paper", "Ours", "Gap"],
+      rows.map((r) => [
+        r.month,
+        pct(r.paper),
+        pct(r.ret),
+        `${r.ret >= r.paper ? "+" : ""}${points(r.ret - r.paper)}`,
+      ]),
+    ),
+    "",
   ];
 }
 
@@ -419,7 +456,7 @@ export function renderReplication(
     "",
     `Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. ${context.dataNote}`,
     "",
-    `Runs the paper's exact settings on ${outcome.from} to ${outcome.to} (holdout ${context.holdoutNote}, not used): 14-day noise area, x1 band, decisions every 30 minutes, VWAP trailing stop, longs and shorts, sized to 2% daily volatility up to 4x, with the paper's costs ($0.0035/share commission + $0.001/share slippage). Yearly returns are compared with ${PAPER_SOURCE}.`,
+    `Runs the paper's exact settings on ${outcome.from} to ${outcome.to} (holdout ${context.holdoutNote}, not used): 14-day noise area, x1 band, decisions every 30 minutes, VWAP trailing stop, longs and shorts, sized to 2% daily volatility up to 4x, with the paper's costs ($0.0035/share commission + $0.001/share slippage). Monthly and yearly returns are compared with ${PAPER_SOURCE}.`,
     "",
     'The paper leaves one detail open: whether the VWAP stop is checked only at the half-hour decision times (its stops "can also be triggered only on semi-hourly intervals") or every minute (it closes a position "as soon as" the price crosses). Both readings are run. Fill timing is settled: orders go in just before minute HH:MM and fill at that minute\'s open, as everywhere else in this tool.',
     "",
@@ -434,10 +471,11 @@ export function renderReplication(
     table(
       [
         "Reading",
-        "Years",
-        "Signs agree",
-        "Median gap",
-        "Correlation",
+        "Months",
+        "Monthly correlation",
+        "Same direction",
+        "Average month (ours / paper)",
+        "Years same sign",
         "Return/yr",
         "Sharpe",
         "Match",
@@ -445,6 +483,7 @@ export function renderReplication(
       outcome.variants.map(variantRow),
     ),
     "",
+    ...largestGaps(best, sameVariant),
     "## Year by year",
     "",
     table(yearHead, yearRows),
@@ -477,7 +516,8 @@ export function renderReplication(
   lines.push(
     "## How to read this",
     "",
-    "- **close**: signs agree in all but one year, median gap at most 10 points and correlation at least 0.7. **rough**: signs agree in at least 70% of years and correlation at least 0.4. Years with under 200 trading days are left out.",
+    `- The verdict comes from the ${PAPER_MONTHS_COUNT} published months from January 2016 to January 2025, not the 9 years: 9 numbers can line up by luck, about 100 months rarely do. **close**: monthly correlation at least ${MATCH_RULES.closeCorrelation} and an average month within ${points(MATCH_RULES.closeMeanGap)} of the paper's. **rough**: correlation at least ${MATCH_RULES.roughCorrelation}, which random prices almost never reach over ${MATCH_RULES.minMonths}+ months. Fewer than ${MATCH_RULES.minMonths} months is too few to judge.`,
+    "- Only full months are compared: the first month (warm-up), the last month (cut by the holdout) and months with missing days are left out. Years with under 200 trading days are left out of the yearly table.",
     "- Some gap is normal: the data feed (the paper used IQFeed, this uses Alpaca's consolidated feed), how missing minutes are filled, the exact fill prices and the volatility estimate all differ a little, and at up to 4x leverage small differences grow.",
     "- A clear mismatch means the `check` results may be testing a different strategy from the one the paper describes.",
     "- These two runs are logged as variants and count toward the Deflated Sharpe ratio in `check`, because their results have now been seen.",

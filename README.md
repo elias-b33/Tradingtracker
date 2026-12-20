@@ -83,9 +83,12 @@ Run `replicate` first. It runs the paper's own settings (2% daily volatility
 target, the paper's costs) two ways, because the paper leaves one detail open:
 whether the VWAP stop is checked every minute or only at the half-hour
 decision times (`--stop-check minute|decision`). It then scores each reading
-against the paper's yearly returns for 2016-2024, taken from the table under
-FAQ Q24 of the February 2025 version and checked against the PDF. The paper's
-own backtest ended in April 2024, so its 2024 figure is part in-sample. If
+against the paper's 109 monthly returns from January 2016 to January 2025,
+taken from the table under FAQ Q24 of the February 2025 version and checked
+against the PDF. Months decide the verdict: 9 yearly numbers can line up by
+luck, but random prices never reached the 0.5 monthly correlation that a
+"rough" match needs (0.23 at most in 80 random samples). The paper's own
+backtest ended in April 2024, so its 2024 figure is part in-sample. If
 neither reading matches, the `check` results may be testing a different
 strategy from the one published.
 
