@@ -45,6 +45,22 @@ export interface CalendarDay {
 
 export type ExitRule = "band_vwap" | "opposite_band";
 
+/**
+ * When an open position's exit rule is checked. The paper's text does not pin
+ * this down, so both readings are available and `replicate` compares them.
+ * - "decision": only at the half-hourly decision times.
+ * - "minute": also at every minute in between (exits only, never entries).
+ */
+export type StopCheck = "decision" | "minute";
+
+/**
+ * Where a decision fills.
+ * - "next_open": the next minute's open, the honest default.
+ * - "same_close": the close of the bar that triggered it. Optimistic, as many
+ *   published backtests do; used only by `replicate` to compare with the paper.
+ */
+export type FillAt = "next_open" | "same_close";
+
 /** Strategy parameters. Changing any of these is a new trial. */
 export interface StrategyParams {
   /** Days of history averaged into the noise area at each minute. Paper: 14. */
@@ -55,6 +71,8 @@ export interface StrategyParams {
   decisionEveryMinutes: number;
   /** "band_vwap" is the paper's improved stop; "opposite_band" its baseline. */
   exitRule: ExitRule;
+  stopCheck: StopCheck;
+  fillAt: FillAt;
   /** Allow short positions. The paper trades both sides. */
   allowShorts: boolean;
   /** Leave the position this many minutes before the close. Paper: 0. */
@@ -95,7 +113,8 @@ export interface BacktestConfig {
   startingEquity: number;
 }
 
-export type ExitReason = "signal" | "reverse" | "stop" | "close";
+/** "trail" is an exit between decision times, when `stopCheck` is "minute". */
+export type ExitReason = "signal" | "trail" | "reverse" | "stop" | "close";
 
 export interface Trade {
   date: string;

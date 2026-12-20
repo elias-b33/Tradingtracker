@@ -2,6 +2,7 @@
  * Stage-1 backtester command line. Run from the project root:
  *
  *   npm run backtest -- fetch      download SPY minute bars + calendar (needs Alpaca keys in .env)
+ *   npm run backtest -- replicate  run the paper's exact settings and compare with its published years
  *   npm run backtest -- check      walk-forward test, cost sweep and go/no-go gate
  *   npm run backtest -- holdout    the one-time test on the untouched final year
  *   npm run backtest -- demo       the same check on random data (should FAIL)
@@ -15,9 +16,11 @@ import {
   PAPER_STRATEGY,
   runCheck,
   runHoldout,
+  splitHoldout,
   type CheckOptions,
 } from "./check.ts";
-import { renderCheck, renderHoldout } from "./report.ts";
+import { renderCheck, renderHoldout, renderReplication } from "./report.ts";
+import { runReplication } from "./replicate.ts";
 import { buildSessions, newYorkMinuteToUtcMs, parseHm, type RawBar } from "./sessions.ts";
 import {
   appendTrials,
@@ -40,6 +43,8 @@ const HELP = `Usage: npm run backtest -- <command> [options]
 
 Commands
   fetch     Download 1-minute SIP bars and the NYSE calendar from Alpaca into .cache/backtest
+  replicate Run the paper's exact settings (SPY only) four ways and compare with its published
+            yearly returns, to check this code implements the strategy the paper describes
   check     Walk-forward test with cost sweep, Deflated Sharpe and the go/no-go gate
   holdout   Run the frozen strategy once on the untouched holdout (needs --yes)
   demo      Run "check" on random-walk data; the correct outcome is FAIL
@@ -52,6 +57,8 @@ Options
   --long-only             Never sell short
   --exit band_vwap        Exit rule: band_vwap (paper's improved stop) or opposite_band
   --every 30              Minutes between decisions (default 30)
+  --stop-check decision   When the VWAP stop is checked: decision (only at decision times,
+                          default) or minute (every minute; exits only, fills next minute)
   --flatten 0             Exit this many minutes before the close (default 0, at the close)
   --stop 1                Protective stop at the broker, in percent (default none)
   --leverage 1            Fixed leverage (default 1)
@@ -73,6 +80,7 @@ function parse() {
       "long-only": { type: "boolean", default: false },
       exit: { type: "string", default: "band_vwap" },
       every: { type: "string", default: "30" },
+      "stop-check": { type: "string", default: "decision" },
       flatten: { type: "string", default: "0" },
       stop: { type: "string" },
       leverage: { type: "string", default: "1" },
@@ -104,6 +112,10 @@ function optionsFrom(values: Values): CheckOptions {
   if (exit !== "band_vwap" && exit !== "opposite_band") {
     throw new Error("--exit must be band_vwap or opposite_band");
   }
+  const stopCheck = String(values["stop-check"]);
+  if (stopCheck !== "decision" && stopCheck !== "minute") {
+    throw new Error("--stop-check must be decision or minute");
+  }
   const every = positiveNumber(values.every, "every");
   if (!Number.isInteger(every) || every < 1 || every > 120)
     throw new Error("--every must be 1 to 120");
@@ -112,6 +124,7 @@ function optionsFrom(values: Values): CheckOptions {
     exitRule: exit,
     allowShorts: !values["long-only"],
     decisionEveryMinutes: every,
+    stopCheck,
     flattenMinutesBeforeClose: Math.round(positiveNumber(values.flatten, "flatten")),
     protectiveStopPct: values.stop === undefined ? null : positiveNumber(values.stop, "stop") / 100,
   };
@@ -248,6 +261,36 @@ async function loadSessions(symbol: string): Promise<{ sessions: Session[]; note
   return { sessions, note };
 }
 
+async function commandReplicate(values: Values) {
+  const options = optionsFrom(values);
+  if (options.symbol !== "SPY") throw new Error("The paper's published results are for SPY only.");
+  const dir = cacheDir();
+  const { sessions, note } = await loadSessions(options.symbol);
+  const { inSample, holdout } = splitHoldout(sessions, options.holdoutMonths);
+  if (!inSample.length) throw new Error("No in-sample sessions left after the holdout.");
+  console.log(`Running the paper's settings four ways on ${inSample.length} sessions...`);
+  const outcome = runReplication(inSample);
+  await appendTrials(
+    dir,
+    outcome.variants.map((v) => ({
+      at: new Date().toISOString(),
+      symbol: options.symbol,
+      key: trialKey(options.symbol, v.strategy, v.sizing),
+      label: `${v.label}, paper sizing`,
+      dailySharpe: v.dailySharpe,
+      days: v.summary.days,
+    })),
+  );
+  const markdown = renderReplication(outcome, {
+    dataNote: note,
+    holdoutNote: holdout.length
+      ? `${holdout[0].date} to ${holdout[holdout.length - 1].date}`
+      : "none",
+  });
+  console.log("\n" + markdown);
+  console.log(`Saved to ${await saveReport(dir, "replicate", markdown)}`);
+}
+
 async function commandCheck(values: Values) {
   const options = optionsFrom(values);
   const dir = cacheDir();
@@ -300,6 +343,11 @@ async function commandHoldout(values: Values) {
     to: outcome.to,
     label: outcome.label,
     netReturn: outcome.oneX.totalReturn,
+    percentile: outcome.percentile,
+    verdict: outcome.verdict,
+    p5: outcome.expected.p5,
+    p95: outcome.expected.p95,
+    passed: outcome.passed,
   });
   const markdown = renderHoldout(outcome, uses);
   console.log("\n" + markdown);
@@ -330,6 +378,7 @@ async function main() {
     return;
   }
   if (command === "fetch") return commandFetch(values);
+  if (command === "replicate") return commandReplicate(values);
   if (command === "check") return commandCheck(values);
   if (command === "holdout") return commandHoldout(values);
   if (command === "demo") return commandDemo(values);

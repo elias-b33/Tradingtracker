@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PAPER_STRATEGY, runCheck, splitHoldout } from "./check.ts";
+import { PAPER_STRATEGY, runCheck, runHoldout, splitHoldout, type CheckOptions } from "./check.ts";
 import { flatSession } from "./fixtures.ts";
 import { randomWalkSessions } from "./synthetic.ts";
 import type { BacktestResult, DayResult, StrategyParams } from "./types.ts";
@@ -52,34 +52,57 @@ describe("splitHoldout", () => {
 });
 
 describe("runCheck calibration", () => {
+  const sessions = randomWalkSessions({ days: 1600, seed: 42 });
+  const options: CheckOptions = {
+    symbol: "DEMO",
+    strategy: PAPER_STRATEGY,
+    sizing: { kind: "fixed", leverage: 1 },
+    costs: {
+      commissionPerShare: 0,
+      halfSpreadPerShare: 0.005,
+      slippagePerShare: 0.003,
+      secFeeRate: 20.6e-6,
+      tafPerShare: 0.000166,
+      tafMaxPerTrade: 8.3,
+    },
+    startingEquity: 100_000,
+    holdoutMonths: 12,
+    minTrainYears: 2,
+  };
+  const outcome = runCheck(sessions, options, [], (strategy) => JSON.stringify(strategy));
+
   it("does not pass a strategy on random-walk prices", () => {
-    const sessions = randomWalkSessions({ days: 1600, seed: 42 });
-    const outcome = runCheck(
-      sessions,
-      {
-        symbol: "DEMO",
-        strategy: PAPER_STRATEGY,
-        sizing: { kind: "fixed", leverage: 1 },
-        costs: {
-          commissionPerShare: 0,
-          halfSpreadPerShare: 0.005,
-          slippagePerShare: 0.003,
-          secFeeRate: 20.6e-6,
-          tafPerShare: 0.000166,
-          tafMaxPerTrade: 8.3,
-        },
-        startingEquity: 100_000,
-        holdoutMonths: 12,
-        minTrainYears: 2,
-      },
-      [],
-      (strategy) => JSON.stringify(strategy),
-    );
     expect(outcome.trials).toHaveLength(13);
     expect(outcome.dsr.trials).toBe(13);
     expect(outcome.dsr.dsr).toBeLessThan(0.95);
     expect(outcome.readyForHoldout).toBe(false);
     expect(outcome.holdout?.sessions).toBeGreaterThan(200);
     expect(outcome.inSample.to < outcome.holdout!.from).toBe(true);
+  });
+
+  it("reports every in-sample year, marking the ones walk-forward only trains on", () => {
+    const years = outcome.allYears.map((y) => y.year);
+    expect(years).toEqual([2016, 2017, 2018, 2019, 2020, 2021]);
+    expect(outcome.allYears.slice(0, 2).every((y) => y.walkForward === null)).toBe(true);
+    for (const y of outcome.allYears.slice(2)) {
+      expect(y.walkForward).toBeCloseTo(outcome.oosYears.find((o) => o.year === y.year)!.ret, 12);
+    }
+  });
+
+  it("splits walk-forward days by market mood", () => {
+    expect(outcome.regimes.map((r) => r.regime)).toEqual(["calm", "normal", "stressed"]);
+    const labelled = outcome.regimes.reduce((sum, r) => sum + r.days, 0);
+    expect(labelled).toBe(outcome.main.oosDays.length);
+    expect(outcome.regimes.reduce((sum, r) => sum + r.share, 0)).toBeCloseTo(1, 12);
+  });
+
+  it("fixes the holdout's expected range before the holdout is run, and judges it by that range", () => {
+    const range = outcome.expectedHoldout!;
+    expect(range.horizonDays).toBe(outcome.holdout!.sessions);
+    const holdout = runHoldout(sessions, options);
+    expect(holdout.expected.horizonDays).toBe(range.horizonDays);
+    expect(holdout.expected.p5).toBe(range.p5);
+    expect(holdout.expected.p95).toBe(range.p95);
+    expect(holdout.passed).toBe(holdout.verdict !== "below" && range.p50 > 0);
   });
 });

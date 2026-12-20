@@ -175,6 +175,13 @@ export interface HoldoutUse {
   to: string;
   label: string;
   netReturn: number;
+  /** Where netReturn fell in the expected range (0-1). Missing in older entries. */
+  percentile?: number;
+  verdict?: "below" | "within" | "above";
+  p5?: number;
+  p95?: number;
+  /** The run's pass/fail. Older entries lack it and count as passed if netReturn > 0. */
+  passed?: boolean;
 }
 
 export async function loadHoldoutUses(dir: string, symbol: string): Promise<HoldoutUse[]> {

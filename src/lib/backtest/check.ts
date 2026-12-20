@@ -1,3 +1,12 @@
+import {
+  expectedRange,
+  placeInRange,
+  regimeBreakdown,
+  volatilityRegimes,
+  type ExpectedRange,
+  type RangeVerdict,
+  type RegimeRow,
+} from "./analysis.ts";
 import { runBacktest } from "./engine.ts";
 import {
   buyAndHoldDays,
@@ -8,6 +17,7 @@ import {
   type PerformanceSummary,
   type TradeSummary,
 } from "./metrics.ts";
+import { yearOf } from "./sessions.ts";
 import { sharpe } from "./stats.ts";
 import type {
   BacktestConfig,
@@ -33,6 +43,8 @@ export const PAPER_STRATEGY: StrategyParams = {
   bandMultiplier: 1,
   decisionEveryMinutes: 30,
   exitRule: "band_vwap",
+  stopCheck: "decision",
+  fillAt: "next_open",
   allowShorts: true,
   flattenMinutesBeforeClose: 0,
   protectiveStopPct: null,
@@ -106,6 +118,16 @@ export interface TrialRecord {
   days: number;
 }
 
+export interface YearRow {
+  year: number;
+  days: number;
+  paperRules: number;
+  /** Null for years walk-forward uses only for training. */
+  walkForward: number | null;
+  buyHold: number;
+  stressedShare: number;
+}
+
 export interface GateItem {
   name: string;
   value: string;
@@ -122,6 +144,20 @@ export interface CheckOutcome {
   buyHoldYears: Array<{ year: number; ret: number }>;
   oosYears: Array<{ year: number; ret: number }>;
   baselines: Array<{ label: string; summary: PerformanceSummary }>;
+  /**
+   * Every in-sample year, including the first ones walk-forward only trains
+   * on: the paper's fixed rules (no choosing, so nothing to leak), the
+   * walk-forward result where there is one, buy-and-hold, and the share of
+   * stressed days.
+   */
+  allYears: YearRow[];
+  /** Walk-forward results split by market mood (volatility known before each open). */
+  regimes: RegimeRow[];
+  /**
+   * The range of holdout results the walk-forward years make plausible,
+   * computed before the holdout is looked at. Null without a holdout.
+   */
+  expectedHoldout: ExpectedRange | null;
   /** Variants evaluated by this run, to be appended to the trial log. */
   trials: TrialRecord[];
   dsr: { dsr: number; benchmark: number; trials: number };
@@ -214,6 +250,13 @@ export function runCheck(
   const dsr = deflate(main.oosDays, [...sharpeByKey.values()]);
 
   const buyHoldDays = buyAndHoldDays(inSample, oosDates);
+  const regimes = volatilityRegimes(inSample);
+  const allYears = yearTable(
+    baselines[0].result.days,
+    main.oosDays,
+    buyAndHoldDays(inSample, new Set(inSample.map((s) => s.date))),
+    regimes,
+  );
   const twoX = scenarios.find((s) => s.multiplier === 2)!;
   const oosYears = yearlyReturns(main.oosDays);
   const positiveYears = oosYears.filter((y) => y.ret > 0).length;
@@ -262,6 +305,14 @@ export function runCheck(
     buyHoldYears: yearlyReturns(buyHoldDays),
     oosYears,
     baselines: baselines.map((b) => ({ label: b.label, summary: b.summary })),
+    allYears,
+    regimes: regimeBreakdown(main.oosDays, buyHoldDays, regimes),
+    expectedHoldout: split.holdout.length
+      ? expectedRange(
+          main.oosDays.map((d) => d.ret),
+          split.holdout.length,
+        )
+      : null,
     trials,
     dsr,
     nextChoice: choice
@@ -270,6 +321,30 @@ export function runCheck(
     gate,
     readyForHoldout: gate.every((g) => g.pass),
   };
+}
+
+function yearTable(
+  paperDays: readonly DayResult[],
+  walkForwardDays: readonly DayResult[],
+  buyHoldDays: readonly DayResult[],
+  regimes: ReadonlyMap<string, { regime: string }>,
+): YearRow[] {
+  const paper = yearlyReturns(paperDays);
+  const wf = new Map(yearlyReturns(walkForwardDays).map((y) => [y.year, y.ret]));
+  const hold = new Map(yearlyReturns(buyHoldDays).map((y) => [y.year, y.ret]));
+  return paper.map(({ year, ret }) => {
+    const days = paperDays.filter((d) => yearOf(d.date) === year);
+    const labelled = days.filter((d) => regimes.has(d.date));
+    const stressed = labelled.filter((d) => regimes.get(d.date)!.regime === "stressed").length;
+    return {
+      year,
+      days: days.length,
+      paperRules: ret,
+      walkForward: wf.get(year) ?? null,
+      buyHold: hold.get(year) ?? Number.NaN,
+      stressedShare: labelled.length ? stressed / labelled.length : Number.NaN,
+    };
+  });
 }
 
 export interface HoldoutOutcome {
@@ -281,11 +356,24 @@ export interface HoldoutOutcome {
   twoX: PerformanceSummary;
   trades: TradeSummary;
   buyHold: PerformanceSummary;
+  /** What the walk-forward years said a period this long could plausibly return. */
+  expected: ExpectedRange;
+  /** Where the actual 1x result landed in that range. */
+  percentile: number;
+  verdict: RangeVerdict;
+  /**
+   * True if the walk-forward years expect a profit (median above zero) and
+   * the result did not fall below the 5th percentile of the expected range.
+   */
+  passed: boolean;
 }
 
 /**
  * The one-time test on the untouched holdout: the variant walk-forward would
- * trade next (best Sharpe over all in-sample data), frozen, run once.
+ * trade next (best Sharpe over all in-sample data), frozen, run once. It is
+ * judged against the range of results the walk-forward years make plausible
+ * for a period this long, not against zero: a real edge can still lose over
+ * one year, and a dead one can still get lucky.
  */
 export function runHoldout(sessions: readonly Session[], options: CheckOptions): HoldoutOutcome {
   const split = splitHoldout(sessions, options.holdoutMonths);
@@ -298,8 +386,12 @@ export function runHoldout(sessions: readonly Session[], options: CheckOptions):
     costMultiplier: 1,
     startingEquity: options.startingEquity,
   };
-  const choice = finalChoice(runGrid(split.inSample, base, parameterGrid(options.strategy)));
+  const runs = runGrid(split.inSample, base, parameterGrid(options.strategy));
+  const choice = finalChoice(runs);
   if (!choice) throw new Error("No strategy variant could be evaluated in-sample.");
+  const wf = walkForward(runs, { minTrainYears: options.minTrainYears });
+  if (!wf.oosDays.length)
+    throw new Error("Walk-forward produced no out-of-sample years to compare with.");
   const warmup = Math.max(choice.strategy.lookbackDays, sizingLookback(options.sizing)) + 5;
   const firstHoldoutIndex = sessions.findIndex((s) => s.date >= split.holdoutStart!);
   const window = sessions.slice(Math.max(0, firstHoldoutIndex - warmup));
@@ -308,18 +400,28 @@ export function runHoldout(sessions: readonly Session[], options: CheckOptions):
   const two = runBacktest(window, { ...base, strategy: choice.strategy, costMultiplier: 2 });
   const oneDays = one.days.filter(inHoldout);
   const dates = new Set(oneDays.map((d) => d.date));
+  const oneX = summarize(oneDays);
+  const expected = expectedRange(
+    wf.oosDays.map((d) => d.ret),
+    oneDays.length,
+  );
+  const placed = placeInRange(oneX.totalReturn, expected);
   return {
     label: strategyLabel(choice.strategy),
     strategy: choice.strategy,
     from: split.holdout[0].date,
     to: split.holdout[split.holdout.length - 1].date,
-    oneX: summarize(oneDays),
+    oneX,
     twoX: summarize(two.days.filter(inHoldout)),
     trades: summarizeTrades(
       one.trades.filter((t) => t.date >= split.holdoutStart!),
       oneDays.length,
     ),
     buyHold: summarize(buyAndHoldDays(window, dates)),
+    expected,
+    percentile: placed.percentile,
+    verdict: placed.verdict,
+    passed: placed.verdict !== "below" && expected.p50 > 0,
   };
 }
 

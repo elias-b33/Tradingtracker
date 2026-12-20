@@ -1,5 +1,15 @@
+import type { ExpectedRange } from "./analysis.ts";
+import { REGIME_THRESHOLDS } from "./analysis.ts";
 import type { CheckOutcome, HoldoutOutcome } from "./check.ts";
 import type { PerformanceSummary, TradeSummary } from "./metrics.ts";
+import {
+  PAPER_MONTHLY,
+  PAPER_SOURCE,
+  PAPER_YEARLY,
+  type MatchVerdict,
+  type ReplicationOutcome,
+  type ReplicationVariant,
+} from "./replicate.ts";
 import type { HoldoutUse } from "./store.ts";
 import type { CostModel } from "./types.ts";
 import { strategyLabel } from "./walk-forward.ts";
@@ -73,7 +83,8 @@ export function renderCheck(
     ? "No holdout configured"
     : context.holdoutUses.length === 0
       ? `Not run yet (${outcome.holdout.from} to ${outcome.holdout.to})`
-      : `Already used ${context.holdoutUses.length} time(s); last result ${pct(context.holdoutUses[context.holdoutUses.length - 1].netReturn)}`;
+      : `Already used ${context.holdoutUses.length} time(s); last result ${describeUse(context.holdoutUses[context.holdoutUses.length - 1])}`;
+  const lastUse = context.holdoutUses[context.holdoutUses.length - 1];
 
   const verdict = outcome.readyForHoldout
     ? context.holdoutUses.length === 0
@@ -100,17 +111,14 @@ export function renderCheck(
         [
           "Untouched holdout, run once",
           holdoutStatus,
-          context.holdoutUses.length
-            ? context.holdoutUses[context.holdoutUses.length - 1].netReturn > 0
-              ? "PASS"
-              : "FAIL"
-            : "pending",
+          lastUse ? (holdoutRunPassed(lastUse) ? "PASS" : "FAIL") : "pending",
         ],
       ],
     ),
     "",
     verdict,
     "",
+    ...(outcome.expectedHoldout ? expectationLines(outcome.expectedHoldout) : []),
     "## Walk-forward results (out of sample, 1x costs)",
     "",
     "Each year is traded with the settings that scored best on earlier years only.",
@@ -133,6 +141,47 @@ export function renderCheck(
         strategyLabel(f.chosen),
         pct(f.testReturn),
         pct(outcome.buyHoldYears.find((y) => y.year === f.year)?.ret ?? Number.NaN),
+      ]),
+    ),
+    "",
+    "## Every year, including the ones walk-forward can't test",
+    "",
+    `Walk-forward needs ${options.minTrainYears} year(s) of history before its first test year, so those years have no walk-forward result. The paper's fixed rules involve no choosing, so they can be run on every year without leaking anything. The first year loses its warm-up days (the noise area needs ${options.strategy.lookbackDays}+ days of history), and the last one ends where the holdout begins.`,
+    "",
+    table(
+      ["Year", "Days", "Paper's fixed rules", "Walk-forward", "Buy-and-hold*", "Stressed days"],
+      outcome.allYears.map((y) => [
+        String(y.year),
+        String(y.days),
+        pct(y.paperRules),
+        y.walkForward === null ? "training only" : pct(y.walkForward),
+        pct(y.buyHold),
+        Number.isFinite(y.stressedShare) ? `${(y.stressedShare * 100).toFixed(0)}%` : "n/a",
+      ]),
+    ),
+    "",
+    "## By market mood",
+    "",
+    `Each walk-forward day is labelled by SPY's volatility over the previous 20 days, which is known before the open: calm under ${REGIME_THRESHOLDS.calm * 100}% a year, stressed over ${REGIME_THRESHOLDS.stressed * 100}%. A strategy that only earns when markets are stressed can go years without making money. Returns are average daily return x 252, not compounded.`,
+    "",
+    table(
+      [
+        "Mood",
+        "Days",
+        "Share",
+        "Strategy/yr",
+        "Strategy Sharpe",
+        "Buy-and-hold/yr*",
+        "Buy-and-hold Sharpe",
+      ],
+      outcome.regimes.map((r) => [
+        r.regime,
+        String(r.days),
+        `${(r.share * 100).toFixed(0)}%`,
+        r.days ? pct(r.strategyAnnual) : "n/a",
+        r.days > 1 ? r.strategySharpe.toFixed(2) : "n/a",
+        r.days ? pct(r.buyHoldAnnual) : "n/a",
+        r.days > 1 ? r.buyHoldSharpe.toFixed(2) : "n/a",
       ]),
     ),
     "",
@@ -186,8 +235,45 @@ export function renderCheck(
   return lines.join("\n") + "\n";
 }
 
+/** Whether a logged holdout run passed (entries from before the range test: if it made money). */
+export function holdoutRunPassed(use: HoldoutUse): boolean {
+  return use.passed ?? use.netReturn > 0;
+}
+
+function describeUse(use: HoldoutUse): string {
+  return use.percentile !== undefined && Number.isFinite(use.percentile)
+    ? `${pct(use.netReturn)} (percentile ${(use.percentile * 100).toFixed(0)} of the expected range)`
+    : pct(use.netReturn);
+}
+
+function expectationLines(range: ExpectedRange): string[] {
+  return [
+    "### What to expect from the holdout",
+    "",
+    `If the strategy keeps behaving as it did in the walk-forward years, a ${range.horizonDays}-session holdout should return between ${pct(range.p5)} and ${pct(range.p95)} nine times in ten (median ${pct(range.p50)}). Even if nothing is wrong, it loses money ${(range.probLoss * 100).toFixed(0)}% of the time.`,
+    "",
+    range.p50 > 0
+      ? `The holdout passes if it returns at least ${pct(range.p5)}, the 5th percentile. It does not have to be positive: one losing year is normal for a real edge, and one winning year proves little. This range is fixed now, before the holdout is looked at. (From ${range.samples.toLocaleString("en-US")} resamples of the walk-forward days in 20-day blocks.)`
+      : "The walk-forward years expect no profit over a period this long, so the holdout cannot pass whatever it returns.",
+    "",
+  ];
+}
+
 export function renderHoldout(outcome: HoldoutOutcome, previousUses: HoldoutUse[]): string {
-  const passed = outcome.oneX.totalReturn > 0;
+  const { expected } = outcome;
+  const percentile = Number.isFinite(outcome.percentile)
+    ? `the ${ordinal(Math.round(outcome.percentile * 100))} percentile`
+    : "an unknown percentile";
+  const verdict =
+    expected.p50 <= 0
+      ? `**FAIL:** the walk-forward years themselves expect no profit over a period this long (median ${pct(expected.p50)}), so there is no edge to confirm. The \`check\` gate should have stopped this before the holdout.`
+      : outcome.verdict === "below"
+        ? `**FAIL:** below the 5th percentile (${pct(expected.p5)}) of what the walk-forward years made plausible. The edge is gone or the backtest was wrong. Per the plan, stop; do not re-tune and re-test the same holdout.`
+        : outcome.verdict === "above"
+          ? "**PASS:** above the 95th percentile, better than the backtest predicts. Welcome, but do not raise expectations: unusually good periods rarely repeat. Next step per the plan: paper trading (stage 2)."
+          : outcome.oneX.totalReturn > 0
+            ? "**PASS:** inside the expected range and profitable after costs. Next step per the plan: paper trading (stage 2)."
+            : `**PASS, weak:** it lost money, but no more than the backtest says happens in an ordinary year (${(expected.probLoss * 100).toFixed(0)}% chance). That is not evidence the edge is gone, nor evidence it is real. Paper trading (stage 2) is the next test; keep it small.`;
   const lines = [
     "# Holdout test (one time only)",
     "",
@@ -207,13 +293,186 @@ export function renderHoldout(outcome: HoldoutOutcome, previousUses: HoldoutUse[
     "",
     `Total return over the holdout: ${pct(outcome.oneX.totalReturn)} at 1x costs, ${pct(outcome.twoX.totalReturn)} at 2x costs, against ${pct(outcome.buyHold.totalReturn)} for buy-and-hold.`,
     "",
+    "## Against the expected range",
+    "",
+    table(
+      ["", "Return over the holdout"],
+      [
+        ["5th percentile (pass line)", pct(expected.p5)],
+        ["Median", pct(expected.p50)],
+        ["95th percentile", pct(expected.p95)],
+        ["Actual, 1x costs", pct(outcome.oneX.totalReturn)],
+      ],
+    ),
+    "",
+    `The range is what the walk-forward years make plausible for ${expected.horizonDays} sessions (${expected.samples.toLocaleString("en-US")} resamples in 20-day blocks); ${(expected.probLoss * 100).toFixed(0)}% of them lost money. The actual result landed at ${percentile}.`,
+    "",
     ...tradeLines(outcome.trades),
     "",
-    passed
-      ? "**PASS:** positive after costs on data it never saw. Next step per the plan: paper trading (stage 2)."
-      : "**FAIL:** not profitable on data it never saw. Per the plan, stop; do not re-tune and re-test the same holdout.",
+    verdict,
     "",
     "*Price only, without dividends.",
   ];
+  return lines.join("\n") + "\n";
+}
+
+function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+}
+
+// ------------------------------------------------------------ replication
+
+const MATCH_WORDS: Record<MatchVerdict, string> = {
+  close: "close",
+  rough: "rough",
+  mismatch: "no match",
+  "too little data": "too few years",
+};
+
+function points(x: number): string {
+  return Number.isFinite(x) ? `${(x * 100).toFixed(1)} points` : "n/a";
+}
+
+function replicationVerdict(outcome: ReplicationOutcome): string {
+  const { best, defaultVariant } = outcome;
+  const optimistic = best.strategy.fillAt === "same_close";
+  switch (best.score.verdict) {
+    case "too little data":
+      return `**Too few years to compare.** At least 4 full years must overlap the paper's table (${Object.keys(PAPER_YEARLY)[0]}-${Object.keys(PAPER_YEARLY).at(-1)}); there are ${best.score.years}. Fetch from 2016 with \`--from 2016-01-01\`.`;
+    case "mismatch":
+      return "**Not reproduced.** None of the four readings tracks the paper's yearly returns. Either this code differs from the paper somewhere, or the published results depend on something the paper does not describe. Do not trust the `check` results until this is understood.";
+    default: {
+      const strength = best.score.verdict === "close" ? "closely" : "roughly";
+      const which =
+        best === defaultVariant
+          ? "with this tool's default reading"
+          : `best with: ${best.description.charAt(0).toLowerCase()}${best.description.slice(1)}`;
+      const warn =
+        optimistic && defaultVariant.score.verdict !== best.score.verdict
+          ? " That reading fills at the price that triggered each trade, which cannot be had in practice, so part of the published edge likely comes from unrealistic fills. The `check` command keeps next-minute fills."
+          : "";
+      const rough =
+        best.score.verdict === "rough"
+          ? " Same direction in most years, but with sizable gaps: look at the years that differ most before trusting `check`."
+          : "";
+      return `**Reproduced ${strength}** ${which}.${rough}${warn}`;
+    }
+  }
+}
+
+function variantRow(v: ReplicationVariant): string[] {
+  return [
+    v.description,
+    String(v.score.years),
+    v.score.years ? `${v.score.signAgree} of ${v.score.years}` : "n/a",
+    points(v.score.medianGap),
+    Number.isFinite(v.score.correlation) ? v.score.correlation.toFixed(2) : "n/a",
+    pct(v.summary.cagr),
+    v.summary.sharpe.toFixed(2),
+    MATCH_WORDS[v.score.verdict],
+  ];
+}
+
+export function renderReplication(
+  outcome: ReplicationOutcome,
+  context: { dataNote: string; holdoutNote: string },
+): string {
+  const { best, defaultVariant } = outcome;
+  const sameVariant = best === defaultVariant;
+  const yearHead = sameVariant
+    ? ["Year", "Paper", "Ours", "Gap"]
+    : ["Year", "Paper", "Ours, default reading", "Ours, closest reading"];
+  const years = Object.keys(PAPER_YEARLY).map(Number);
+  const yearRows = years.map((year) => {
+    const paper = PAPER_YEARLY[year];
+    const ours = (v: ReplicationVariant) => v.yearly.find((y) => y.year === year)?.ret;
+    const d = ours(defaultVariant);
+    const b = ours(best);
+    return sameVariant
+      ? [
+          String(year),
+          pct(paper),
+          d === undefined ? "not in data" : pct(d),
+          d === undefined ? "" : points(d - paper),
+        ]
+      : [
+          String(year),
+          pct(paper),
+          d === undefined ? "not in data" : pct(d),
+          b === undefined ? "not in data" : pct(b),
+        ];
+  });
+  const months = Object.keys(PAPER_MONTHLY).filter((m) => defaultVariant.monthly.has(m));
+  const lines = [
+    "# Replication check: this code against the published paper",
+    "",
+    `Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. ${context.dataNote}`,
+    "",
+    `Runs the paper's exact settings on ${outcome.from} to ${outcome.to} (holdout ${context.holdoutNote}, not used): 14-day noise area, x1 band, decisions every 30 minutes, VWAP trailing stop, longs and shorts, sized to 2% daily volatility up to 4x, with the paper's costs ($0.0035/share commission + $0.001/share slippage). Yearly returns are compared with ${PAPER_SOURCE}.`,
+    "",
+    "The paper leaves two details open, so all four readings are run:",
+    "",
+    "- whether the VWAP stop is checked only at the half-hour decision times or every minute;",
+    "- whether trades fill at the price that triggered them (optimistic, not possible in practice) or at the next minute's open (what this tool assumes everywhere else).",
+    "",
+    "## Verdict",
+    "",
+    replicationVerdict(outcome),
+    "",
+    "## The four readings",
+    "",
+    table(
+      [
+        "Reading",
+        "Years",
+        "Signs agree",
+        "Median gap",
+        "Correlation",
+        "Return/yr",
+        "Sharpe",
+        "Match",
+      ],
+      outcome.variants.map(variantRow),
+    ),
+    "",
+    "## Year by year",
+    "",
+    table(yearHead, yearRows),
+    "",
+  ];
+  if (months.length) {
+    lines.push(
+      "## Months after the paper was first published",
+      "",
+      "The paper's authors reported these months after publication, so they were not used to design the strategy.",
+      "",
+      table(
+        sameVariant
+          ? ["Month", "Paper", "Ours"]
+          : ["Month", "Paper", "Ours, default", "Ours, closest"],
+        months.map((m) =>
+          sameVariant
+            ? [m, pct(PAPER_MONTHLY[m]), pct(defaultVariant.monthly.get(m)!)]
+            : [
+                m,
+                pct(PAPER_MONTHLY[m]),
+                pct(defaultVariant.monthly.get(m)!),
+                pct(best.monthly.get(m) ?? Number.NaN),
+              ],
+        ),
+      ),
+      "",
+    );
+  }
+  lines.push(
+    "## How to read this",
+    "",
+    "- **close**: signs agree in all but one year, median gap at most 10 points and correlation at least 0.7. **rough**: signs agree in at least 70% of years and correlation at least 0.4. Years with under 200 trading days are left out.",
+    "- Some gap is normal: the data feed, how missing minutes are filled, the exact fill prices and the volatility estimate all differ a little, and at up to 4x leverage small differences grow.",
+    "- A clear mismatch means the `check` results may be testing a different strategy from the one the paper describes.",
+    "- These four runs are logged as variants and count toward the Deflated Sharpe ratio in `check`, because their results have now been seen.",
+  );
   return lines.join("\n") + "\n";
 }

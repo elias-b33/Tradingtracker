@@ -23,6 +23,8 @@ function config(
       bandMultiplier: 1,
       decisionEveryMinutes: 30,
       exitRule: "band_vwap",
+      stopCheck: "decision",
+      fillAt: "next_open",
       allowShorts: true,
       flattenMinutesBeforeClose: 0,
       protectiveStopPct: null,
@@ -115,6 +117,47 @@ describe("runBacktest fills", () => {
   });
 });
 
+/**
+ * Two flat warm-up days, then a day that breaks out at 10:00 (long from the
+ * 10:01 open at 101.5) and slips under VWAP on the 10:10 bar, which is not a
+ * half-hour decision time. Bar 9 spikes while flat, which must not open
+ * anything between decision times.
+ */
+function slipDays(): Session[] {
+  const price = (i: number) =>
+    i === 9 ? 103 : i < 29 ? 100 : i === 29 ? 101 : i < 40 ? 101.5 : i === 40 ? 100.2 : 100.3;
+  return [
+    flatSession("2026-02-02", () => 100),
+    flatSession("2026-02-03", () => 100),
+    flatSession("2026-02-04", price),
+  ];
+}
+
+describe("runBacktest exit timing", () => {
+  it("checks the VWAP stop only at decision times by default", () => {
+    const { trades } = runBacktest(slipDays(), config());
+    expect(trades).toHaveLength(1);
+    expect(trades[0]).toMatchObject({ entryIndex: 30, exitIndex: 60, exitReason: "signal" });
+    expect(trades[0].exitPrice).toBe(100.3);
+  });
+
+  it("with minute checks, exits between decision times at the next minute's open", () => {
+    const { trades } = runBacktest(slipDays(), config({ stopCheck: "minute" }));
+    expect(trades).toHaveLength(1); // the 9:40 spike opened nothing while flat
+    const [t] = trades;
+    expect(t).toMatchObject({ side: 1, entryIndex: 30, exitIndex: 41, exitReason: "trail" });
+    expect(t.entryPrice).toBe(101.5);
+    expect(t.exitPrice).toBe(100.3); // the 10:11 open, not the 100.2 that triggered it
+  });
+
+  it("can fill at the signal minute's close, to mimic the paper", () => {
+    const { trades } = runBacktest(breakoutDays(), config({ fillAt: "same_close" }));
+    expect(trades).toHaveLength(1);
+    expect(trades[0]).toMatchObject({ entryIndex: 29, entryPrice: 101, exitPrice: 102 });
+    expect(trades[0].grossPnl).toBeCloseTo(1000, 10);
+  });
+});
+
 describe("runBacktest has no look-ahead", () => {
   const base = randomWalkSessions({ days: 240, seed: 5 });
   const cfg = config({ lookbackDays: 14 });
@@ -161,6 +204,10 @@ describe("runBacktest has no look-ahead", () => {
     const early = (trades: typeof reference.trades) =>
       trades.filter((t) => t.date === date && t.exitIndex < 200);
     expect(early(runBacktest(changed, cfg).trades)).toEqual(early(reference.trades));
+    const minute = config({ lookbackDays: 14, stopCheck: "minute" });
+    expect(early(runBacktest(changed, minute).trades)).toEqual(
+      early(runBacktest(base, minute).trades),
+    );
   });
 
   it("books every dollar of equity change to a trade, and every day ends flat", () => {

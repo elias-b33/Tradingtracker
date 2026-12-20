@@ -15,7 +15,8 @@ import type {
  *
  * Honesty rules (from the stage-1 research):
  * - A decision only sees bars that have closed. It is made at the close of bar
- *   i and fills at the OPEN of bar i + 1, never at the price that triggered it.
+ *   i and fills at the OPEN of bar i + 1, never at the price that triggered it
+ *   (unless `fillAt` is "same_close", which exists only to mimic the paper).
  * - Every fill pays half the spread plus slippage; sells also pay the SEC and
  *   FINRA fees. `costMultiplier` scales all of them.
  * - The optional protective stop is checked inside every bar. If the bar opens
@@ -73,6 +74,7 @@ export function runBacktest(
       entryPrice: 0,
       stopLevel: null as number | null,
       pending: null as -1 | 0 | 1 | null,
+      pendingReason: "signal" as ExitReason,
     };
     let cumPv = 0;
     let cumV = 0;
@@ -108,6 +110,13 @@ export function runBacktest(
       st.stopLevel = null;
     };
 
+    /** Move to `target` at `price`, closing first and reversing if needed. */
+    const execute = (target: -1 | 0 | 1, index: number, price: number, reason: ExitReason) => {
+      if (target === st.position) return;
+      if (st.position !== 0) close(index, price, target === -st.position ? "reverse" : reason);
+      if (target !== 0) open(target, index, price);
+    };
+
     for (let i = 0; i < n; i++) {
       const bar = bars[i];
 
@@ -116,11 +125,7 @@ export function runBacktest(
         st.pending = null;
       }
       if (st.pending !== null && i < lastFillIndex && shares > 0) {
-        const target = st.pending;
-        if (target !== st.position) {
-          if (st.position !== 0) close(i, bar.o, target === -st.position ? "reverse" : "signal");
-          if (target !== 0) open(target, i, bar.o);
-        }
+        execute(st.pending, i, bar.o, st.pendingReason);
         st.pending = null;
       }
 
@@ -136,23 +141,35 @@ export function runBacktest(
       cumV += bar.v;
 
       const k = i + 1; // minutes since the open, once this bar has closed
+      if (k >= lastFillIndex) continue;
       const isDecision =
         k % strategy.decisionEveryMinutes === 0 && k >= strategy.decisionEveryMinutes;
-      if (isDecision && k < lastFillIndex) {
-        const sig = sigma[k];
-        if (Number.isFinite(sig)) {
-          const { upper, lower } = noiseBands(sig, dayOpen, previousClose, strategy.bandMultiplier);
-          const target = targetPosition({
-            rule: strategy.exitRule,
-            price: bar.c,
-            upper,
-            lower,
-            vwap: cumV > 0 ? cumPv / cumV : bar.c,
-            current: st.position,
-            allowShorts: strategy.allowShorts,
-          });
-          st.pending = target !== st.position ? target : null;
-        }
+      const isTrailCheck = !isDecision && strategy.stopCheck === "minute" && st.position !== 0;
+      if (!isDecision && !isTrailCheck) continue;
+      const sig = sigma[k];
+      if (!Number.isFinite(sig)) continue;
+      const { upper, lower } = noiseBands(sig, dayOpen, previousClose, strategy.bandMultiplier);
+      let target = targetPosition({
+        rule: strategy.exitRule,
+        price: bar.c,
+        upper,
+        lower,
+        vwap: cumV > 0 ? cumPv / cumV : bar.c,
+        current: st.position,
+        allowShorts: strategy.allowShorts,
+      });
+      // Between decision times the rule may only close a position, never open or flip one.
+      if (isTrailCheck && target !== st.position) target = 0;
+      if (target === st.position) {
+        st.pending = null;
+        continue;
+      }
+      const reason: ExitReason = isTrailCheck ? "trail" : "signal";
+      if (strategy.fillAt === "same_close") {
+        if (shares > 0) execute(target, i, bar.c, reason);
+      } else {
+        st.pending = target;
+        st.pendingReason = reason;
       }
     }
     if (st.position !== 0) close(n - 1, bars[n - 1].c, "close");

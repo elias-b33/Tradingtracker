@@ -68,6 +68,7 @@ and the staged plan are in `reports/Day trading bot approach.md`.
 
 ```powershell
 npm run backtest -- fetch     # download SPY 1-minute bars since 2016 (needs Alpaca keys in .env)
+npm run backtest -- replicate # run the paper's exact settings and compare with its published years
 npm run backtest -- check     # walk-forward test, cost sweep and the go/no-go gate
 npm run backtest -- holdout --yes   # one-time test on the untouched last 12 months
 npm run backtest -- demo      # the same check on random prices; it should FAIL
@@ -77,6 +78,14 @@ npm run backtest -- demo      # the same check on random prices; it should FAIL
 keys work, because consolidated (SIP) bars are free once they are 15 minutes
 old. Data, the trial log, the holdout ledger and reports stay in the
 git-ignored `.cache/backtest/` folder.
+
+Run `replicate` first. It runs the paper's own settings (2% daily volatility
+target, the paper's costs) four ways, because the paper leaves two details
+open: whether the VWAP stop is checked every minute or only at the half-hour
+decision times (`--stop-check minute|decision`), and whether fills happen at
+the price that triggered them or a minute later. It then scores each reading
+against the paper's yearly returns for 2016-2024. If none of them matches, the
+`check` results may be testing a different strategy from the one published.
 
 How it stays honest:
 
@@ -88,11 +97,21 @@ How it stays honest:
 - Every variant ever tried is logged, and the Deflated Sharpe Ratio corrects
   for them. Changing rules or sizing flags adds variants; changing costs does not.
 - The last 12 months are kept aside and the tool records every look at them.
+- The report shows every year (including the first two, which walk-forward
+  only trains on) and splits results by market mood: calm, normal or
+  stressed, from SPY's volatility over the previous 20 days.
 
 The gate passes only if the strategy is profitable at 2x costs, most
 walk-forward years are positive, the Deflated Sharpe is at least 0.95 and
 fewer than about 45 variants were tried. If it fails, the plan is to stop,
 not to tune until it passes. `npm run backtest -- help` lists the options.
+
+The holdout is not judged on whether it made money. Before it is run, `check`
+works out the range of results the walk-forward years make plausible for a
+period that long (by resampling them in 20-day blocks). The holdout passes if
+that range is centred on a profit and the result is not below its 5th
+percentile: a real edge can lose money in one year, and a dead one can get
+lucky.
 
 ## Quality checks
 
