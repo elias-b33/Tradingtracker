@@ -136,7 +136,7 @@ Market intraday momentum is the best-documented intraday effect in academic work
   | | | 2023 | +37.2% |
   | | | 2024 | +32.2% |
 
-  Jan 2025 was −1.2%. The months after publication (Jun–Dec 2024) were +1.6, +8.2, −2.8, +4.1, +6.7, −2.6 and +5.7%. — [Zarattini, Aziz & Barbon PDF (FAQ Q4/Q24)](https://alexandria.unisg.ch/server/api/core/bitstreams/a99aba00-f967-49b3-aceb-f544dc386e0b/content)
+  Jan 2025 was −1.2%. The months after publication (Jun–Dec 2024) were +1.6, +8.2, −2.8, +4.1, +6.7, −2.6 and +5.7%. *Correction (checked against the PDF, 2026-12-20):* the paper's own backtest ended in April 2024 (data May 2007 to April 2024), so May 2024 (−4.3%) is also outside it. The 2024 figure of +32.2% is the full year from the updated table under FAQ Q24; only January–April (+12.9%) were in the original backtest. — [Zarattini, Aziz & Barbon PDF (FAQ Q4/Q24)](https://alexandria.unisg.ch/server/api/core/bitstreams/a99aba00-f967-49b3-aceb-f544dc386e0b/content)
 - **Robustness (authors' FAQ):**
   - The Sharpe stays between 1.23 and 1.50 across lookbacks of 5 to 90 days. The paper's 14-day lookback is not the best setting: 90 days gives 1.50, and a 1.5x band multiplier gives 1.55.
   - Using VWAP alone as the trailing stop gives a Sharpe of 1.17, against 1.35 for band plus VWAP.

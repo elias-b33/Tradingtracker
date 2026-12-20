@@ -195,6 +195,37 @@ export async function recordHoldoutUse(dir: string, use: HoldoutUse): Promise<vo
   await writeJson(join(dir, "holdout.json"), all);
 }
 
+// ----------------------------------------------------------- holdout lock
+
+/**
+ * The first holdout date, fixed the first time any command splits the data.
+ * Written once: later runs read it, so --holdout-months can't quietly move
+ * holdout days into the data being studied. Deleting holdout-lock.json resets
+ * it, which is the honour system, like the trial log.
+ */
+export interface HoldoutLock {
+  symbol: string;
+  start: string;
+  months: number;
+  lockedAt: string;
+}
+
+export async function loadHoldoutLock(dir: string, symbol: string): Promise<HoldoutLock | null> {
+  const all = (await readJson<Record<string, HoldoutLock>>(join(dir, "holdout-lock.json"))) ?? {};
+  return all[symbol.toUpperCase()] ?? null;
+}
+
+/** Save the lock unless one already exists for the symbol; returns the lock in force. */
+export async function saveHoldoutLock(dir: string, lock: HoldoutLock): Promise<HoldoutLock> {
+  const file = join(dir, "holdout-lock.json");
+  const all = (await readJson<Record<string, HoldoutLock>>(file)) ?? {};
+  const symbol = lock.symbol.toUpperCase();
+  if (all[symbol]) return all[symbol];
+  all[symbol] = { ...lock, symbol };
+  await writeJson(file, all);
+  return all[symbol];
+}
+
 // ---------------------------------------------------------------- reports
 
 export async function saveReport(dir: string, name: string, markdown: string): Promise<string> {

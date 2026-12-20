@@ -15,12 +15,20 @@ import { strategyLabel } from "./walk-forward.ts";
 /**
  * Published results to check our implementation against: the volatility-
  * targeted version of the strategy in Zarattini, Aziz & Barbon, "Beat the
- * Market: An Effective Intraday Momentum Strategy for S&P500 ETF (SPY)"
- * (SSRN 4824172, revised Feb 2025), yearly table and post-publication months
- * from its FAQ, as recorded in research_notes/Day trading bot approach/.
+ * Market: An Effective Intraday Momentum Strategy for S&P500 ETF (SPY)",
+ * SSRN 4824172, version of February 3, 2025 (first version May 10, 2024).
+ *
+ * All figures are from the monthly and yearly table under FAQ Q24 (page 42),
+ * checked against the PDF on 2026-12-20. The paper's own backtest used IQFeed
+ * data from May 2007 to April 2024; Q24 extends the same table to January
+ * 2025. So 2024 is a full year in that table, but only its January-April part
+ * (+12.9%, as in the FAQ Q4 table) was inside the original backtest.
  */
 export const PAPER_SOURCE =
-  "Zarattini, Aziz & Barbon (2024, revised Feb 2025), SSRN 4824172: yearly table and FAQ";
+  "Zarattini, Aziz & Barbon, SSRN 4824172, version of Feb 3, 2025: table under FAQ Q24";
+
+/** The paper's original backtest ended here; later months are out of sample for its authors. */
+export const PAPER_SAMPLE_END = "2024-04";
 
 export const PAPER_YEARLY: Readonly<Record<number, number>> = {
   2016: -0.128,
@@ -34,7 +42,9 @@ export const PAPER_YEARLY: Readonly<Record<number, number>> = {
   2024: 0.322,
 };
 
+/** The months after the paper's original backtest (May 2024 to January 2025). */
 export const PAPER_MONTHLY: Readonly<Record<string, number>> = {
+  "2024-05": -0.043,
   "2024-06": 0.016,
   "2024-07": 0.082,
   "2024-08": -0.028,
@@ -158,45 +168,30 @@ export interface ReplicationOutcome {
   to: string;
 }
 
-const READINGS: ReadonlyArray<{
-  stopCheck: StrategyParams["stopCheck"];
-  fillAt: StrategyParams["fillAt"];
-  description: string;
-}> = [
+/**
+ * The one detail the paper leaves open. (It does settle fill timing: orders
+ * go in just before minute HH:MM and slippage is measured against that
+ * minute's open, which is what the engine always does.)
+ */
+const READINGS: ReadonlyArray<{ stopCheck: StrategyParams["stopCheck"]; description: string }> = [
   {
     stopCheck: "decision",
-    fillAt: "next_open",
-    description: "Exits checked half-hourly; fills at the next minute's open (this tool's default)",
+    description: "VWAP stop checked only at the half-hour decision times (this tool's default)",
   },
   {
     stopCheck: "minute",
-    fillAt: "next_open",
-    description: "Exits checked every minute; fills at the next minute's open",
-  },
-  {
-    stopCheck: "decision",
-    fillAt: "same_close",
-    description: "Exits checked half-hourly; fills at the signal minute's close (optimistic)",
-  },
-  {
-    stopCheck: "minute",
-    fillAt: "same_close",
-    description: "Exits checked every minute; fills at the signal minute's close (optimistic)",
+    description: "VWAP stop checked every minute, exiting at the next minute's open",
   },
 ];
 
 /**
- * Run the paper's exact settings, under each reading of the two rules its
- * text leaves open, and score each against the published yearly returns.
- * Only in-sample sessions are passed in, so the holdout is never touched.
+ * Run the paper's exact settings, under each reading of the detail its text
+ * leaves open, and score each against the published yearly returns. Only
+ * in-sample sessions are passed in, so the holdout is never touched.
  */
 export function runReplication(sessions: readonly Session[]): ReplicationOutcome {
   const variants = READINGS.map((reading): ReplicationVariant => {
-    const strategy: StrategyParams = {
-      ...PAPER_STRATEGY,
-      stopCheck: reading.stopCheck,
-      fillAt: reading.fillAt,
-    };
+    const strategy: StrategyParams = { ...PAPER_STRATEGY, stopCheck: reading.stopCheck };
     const config: BacktestConfig = {
       strategy,
       sizing: PAPER_SIZING,
@@ -219,7 +214,7 @@ export function runReplication(sessions: readonly Session[]): ReplicationOutcome
       description: reading.description,
       strategy,
       sizing: PAPER_SIZING,
-      isDefault: reading.stopCheck === "decision" && reading.fillAt === "next_open",
+      isDefault: reading.stopCheck === "decision",
       yearly,
       monthly: monthlyReturns(result.days),
       score: compareToPaper(yearly),

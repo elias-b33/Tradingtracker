@@ -34,8 +34,7 @@ export function strategyLabel(p: StrategyParams): string {
   const stop = p.protectiveStopPct == null ? "" : ` stop${(p.protectiveStopPct * 100).toFixed(2)}%`;
   const flat = p.flattenMinutesBeforeClose ? ` flat-${p.flattenMinutesBeforeClose}m` : "";
   const trail = p.stopCheck === "minute" ? " minute-exits" : "";
-  const fill = p.fillAt === "same_close" ? " fill@signal-close" : "";
-  return `${p.lookbackDays}d x${p.bandMultiplier.toFixed(2)} ${p.exitRule}${p.allowShorts ? "" : " long-only"} every${p.decisionEveryMinutes}m${trail}${fill}${stop}${flat}`;
+  return `${p.lookbackDays}d x${p.bandMultiplier.toFixed(2)} ${p.exitRule}${p.allowShorts ? "" : " long-only"} every${p.decisionEveryMinutes}m${trail}${stop}${flat}`;
 }
 
 export interface GridRun {

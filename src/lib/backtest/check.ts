@@ -44,7 +44,6 @@ export const PAPER_STRATEGY: StrategyParams = {
   decisionEveryMinutes: 30,
   exitRule: "band_vwap",
   stopCheck: "decision",
-  fillAt: "next_open",
   allowShorts: true,
   flattenMinutesBeforeClose: 0,
   protectiveStopPct: null,
@@ -76,7 +75,10 @@ export interface CheckOptions {
   sizing: Sizing;
   costs: CostModel;
   startingEquity: number;
+  /** Used only when no holdoutStart is given. */
   holdoutMonths: number;
+  /** First holdout date, once locked. Overrides holdoutMonths. */
+  holdoutStart?: string;
   minTrainYears: number;
 }
 
@@ -100,6 +102,54 @@ export function splitHoldout(sessions: readonly Session[], months: number): Hold
     holdout: sessions.filter((s) => s.date >= holdoutStart),
     holdoutStart,
   };
+}
+
+/** Split at a fixed first holdout date. */
+export function splitAt(sessions: readonly Session[], holdoutStart: string): HoldoutSplit {
+  return {
+    inSample: sessions.filter((s) => s.date < holdoutStart),
+    holdout: sessions.filter((s) => s.date >= holdoutStart),
+    holdoutStart,
+  };
+}
+
+export function splitFor(sessions: readonly Session[], options: CheckOptions): HoldoutSplit {
+  return options.holdoutStart
+    ? splitAt(sessions, options.holdoutStart)
+    : splitHoldout(sessions, options.holdoutMonths);
+}
+
+/**
+ * The first holdout date to use. The first time, it is set from
+ * `requestedMonths` (default 12) and must then be saved as the lock. After
+ * that the lock wins: asking for a different length is refused, because
+ * moving the date would pull holdout days into the data being studied.
+ */
+export function holdoutStartFor(
+  sessions: readonly Session[],
+  lock: { start: string; months: number; lockedAt: string } | null,
+  requestedMonths: number | undefined,
+): { start: string; months: number; isNew: boolean } {
+  if (lock) {
+    if (requestedMonths !== undefined && requestedMonths !== lock.months) {
+      throw new Error(
+        `The holdout is locked to start on ${lock.start} (set on ${lock.lockedAt.slice(0, 10)} with --holdout-months ${lock.months}). ` +
+          "Changing it would mix days already studied with held-out days, so --holdout-months can't change it now.",
+      );
+    }
+    return { start: lock.start, months: lock.months, isNew: false };
+  }
+  const months = requestedMonths ?? 12;
+  if (!Number.isInteger(months) || months < 1) {
+    throw new Error(
+      "--holdout-months must be a whole number of at least 1; the holdout can't be turned off.",
+    );
+  }
+  const split = splitHoldout(sessions, months);
+  if (!split.holdoutStart || !split.holdout.length || !split.inSample.length) {
+    throw new Error("Not enough data to set a holdout aside.");
+  }
+  return { start: split.holdoutStart, months, isNew: true };
 }
 
 export interface CostScenario {
@@ -178,7 +228,7 @@ export function runCheck(
   priorTrials: ReadonlyArray<{ key: string; dailySharpe: number }>,
   keyOf: (strategy: StrategyParams, sizing: Sizing) => string,
 ): CheckOutcome {
-  const split = splitHoldout(sessions, options.holdoutMonths);
+  const split = splitFor(sessions, options);
   const inSample = split.inSample;
   if (inSample.length < 300) {
     throw new Error(
@@ -376,7 +426,7 @@ export interface HoldoutOutcome {
  * one year, and a dead one can still get lucky.
  */
 export function runHoldout(sessions: readonly Session[], options: CheckOptions): HoldoutOutcome {
-  const split = splitHoldout(sessions, options.holdoutMonths);
+  const split = splitFor(sessions, options);
   if (!split.holdout.length || !split.holdoutStart)
     throw new Error("There is no holdout period to test.");
   const base: BacktestConfig = {

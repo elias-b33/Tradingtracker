@@ -4,6 +4,7 @@ import type { CheckOutcome, HoldoutOutcome } from "./check.ts";
 import type { PerformanceSummary, TradeSummary } from "./metrics.ts";
 import {
   PAPER_MONTHLY,
+  PAPER_SAMPLE_END,
   PAPER_SOURCE,
   PAPER_YEARLY,
   type MatchVerdict,
@@ -331,33 +332,41 @@ const MATCH_WORDS: Record<MatchVerdict, string> = {
   "too little data": "too few years",
 };
 
+function monthName(yearMonth: string): string {
+  const [y, m] = yearMonth.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 function points(x: number): string {
   return Number.isFinite(x) ? `${(x * 100).toFixed(1)} points` : "n/a";
 }
 
 function replicationVerdict(outcome: ReplicationOutcome): string {
   const { best, defaultVariant } = outcome;
-  const optimistic = best.strategy.fillAt === "same_close";
   switch (best.score.verdict) {
     case "too little data":
       return `**Too few years to compare.** At least 4 full years must overlap the paper's table (${Object.keys(PAPER_YEARLY)[0]}-${Object.keys(PAPER_YEARLY).at(-1)}); there are ${best.score.years}. Fetch from 2016 with \`--from 2016-01-01\`.`;
     case "mismatch":
-      return "**Not reproduced.** None of the four readings tracks the paper's yearly returns. Either this code differs from the paper somewhere, or the published results depend on something the paper does not describe. Do not trust the `check` results until this is understood.";
+      return "**Not reproduced.** Neither reading tracks the paper's yearly returns. Either this code differs from the paper somewhere, or the published results depend on something the paper does not describe. Do not trust the `check` results until this is understood.";
     default: {
       const strength = best.score.verdict === "close" ? "closely" : "roughly";
       const which =
         best === defaultVariant
           ? "with this tool's default reading"
-          : `best with: ${best.description.charAt(0).toLowerCase()}${best.description.slice(1)}`;
-      const warn =
-        optimistic && defaultVariant.score.verdict !== best.score.verdict
-          ? " That reading fills at the price that triggered each trade, which cannot be had in practice, so part of the published edge likely comes from unrealistic fills. The `check` command keeps next-minute fills."
-          : "";
+          : `best with the other reading (${best.description})`;
       const rough =
         best.score.verdict === "rough"
           ? " Same direction in most years, but with sizable gaps: look at the years that differ most before trusting `check`."
           : "";
-      return `**Reproduced ${strength}** ${which}.${rough}${warn}`;
+      const other =
+        best === defaultVariant
+          ? ""
+          : " To test that reading in `check`, add `--stop-check minute` (a new variant).";
+      return `**Reproduced ${strength}** ${which}.${rough}${other}`;
     }
   }
 }
@@ -412,16 +421,15 @@ export function renderReplication(
     "",
     `Runs the paper's exact settings on ${outcome.from} to ${outcome.to} (holdout ${context.holdoutNote}, not used): 14-day noise area, x1 band, decisions every 30 minutes, VWAP trailing stop, longs and shorts, sized to 2% daily volatility up to 4x, with the paper's costs ($0.0035/share commission + $0.001/share slippage). Yearly returns are compared with ${PAPER_SOURCE}.`,
     "",
-    "The paper leaves two details open, so all four readings are run:",
+    'The paper leaves one detail open: whether the VWAP stop is checked only at the half-hour decision times (its stops "can also be triggered only on semi-hourly intervals") or every minute (it closes a position "as soon as" the price crosses). Both readings are run. Fill timing is settled: orders go in just before minute HH:MM and fill at that minute\'s open, as everywhere else in this tool.',
     "",
-    "- whether the VWAP stop is checked only at the half-hour decision times or every minute;",
-    "- whether trades fill at the price that triggered them (optimistic, not possible in practice) or at the next minute's open (what this tool assumes everywhere else).",
+    `2024 is a full year in the paper's updated table, but its original backtest ended in ${monthName(PAPER_SAMPLE_END)}, so only January-April 2024 were part of it.`,
     "",
     "## Verdict",
     "",
     replicationVerdict(outcome),
     "",
-    "## The four readings",
+    "## The two readings",
     "",
     table(
       [
@@ -444,9 +452,9 @@ export function renderReplication(
   ];
   if (months.length) {
     lines.push(
-      "## Months after the paper was first published",
+      "## Months after the paper's original backtest",
       "",
-      "The paper's authors reported these months after publication, so they were not used to design the strategy.",
+      `The original backtest ended in ${monthName(PAPER_SAMPLE_END)}; the authors reported these later months in updates, so they were not used to design the strategy.`,
       "",
       table(
         sameVariant
@@ -470,9 +478,9 @@ export function renderReplication(
     "## How to read this",
     "",
     "- **close**: signs agree in all but one year, median gap at most 10 points and correlation at least 0.7. **rough**: signs agree in at least 70% of years and correlation at least 0.4. Years with under 200 trading days are left out.",
-    "- Some gap is normal: the data feed, how missing minutes are filled, the exact fill prices and the volatility estimate all differ a little, and at up to 4x leverage small differences grow.",
+    "- Some gap is normal: the data feed (the paper used IQFeed, this uses Alpaca's consolidated feed), how missing minutes are filled, the exact fill prices and the volatility estimate all differ a little, and at up to 4x leverage small differences grow.",
     "- A clear mismatch means the `check` results may be testing a different strategy from the one the paper describes.",
-    "- These four runs are logged as variants and count toward the Deflated Sharpe ratio in `check`, because their results have now been seen.",
+    "- These two runs are logged as variants and count toward the Deflated Sharpe ratio in `check`, because their results have now been seen.",
   );
   return lines.join("\n") + "\n";
 }

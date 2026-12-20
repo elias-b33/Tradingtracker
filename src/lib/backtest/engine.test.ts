@@ -24,7 +24,6 @@ function config(
       decisionEveryMinutes: 30,
       exitRule: "band_vwap",
       stopCheck: "decision",
-      fillAt: "next_open",
       allowShorts: true,
       flattenMinutesBeforeClose: 0,
       protectiveStopPct: null,
@@ -148,13 +147,6 @@ describe("runBacktest exit timing", () => {
     expect(t).toMatchObject({ side: 1, entryIndex: 30, exitIndex: 41, exitReason: "trail" });
     expect(t.entryPrice).toBe(101.5);
     expect(t.exitPrice).toBe(100.3); // the 10:11 open, not the 100.2 that triggered it
-  });
-
-  it("can fill at the signal minute's close, to mimic the paper", () => {
-    const { trades } = runBacktest(breakoutDays(), config({ fillAt: "same_close" }));
-    expect(trades).toHaveLength(1);
-    expect(trades[0]).toMatchObject({ entryIndex: 29, entryPrice: 101, exitPrice: 102 });
-    expect(trades[0].grossPnl).toBeCloseTo(1000, 10);
   });
 });
 

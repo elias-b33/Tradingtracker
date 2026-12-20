@@ -80,12 +80,14 @@ old. Data, the trial log, the holdout ledger and reports stay in the
 git-ignored `.cache/backtest/` folder.
 
 Run `replicate` first. It runs the paper's own settings (2% daily volatility
-target, the paper's costs) four ways, because the paper leaves two details
-open: whether the VWAP stop is checked every minute or only at the half-hour
-decision times (`--stop-check minute|decision`), and whether fills happen at
-the price that triggered them or a minute later. It then scores each reading
-against the paper's yearly returns for 2016-2024. If none of them matches, the
-`check` results may be testing a different strategy from the one published.
+target, the paper's costs) two ways, because the paper leaves one detail open:
+whether the VWAP stop is checked every minute or only at the half-hour
+decision times (`--stop-check minute|decision`). It then scores each reading
+against the paper's yearly returns for 2016-2024, taken from the table under
+FAQ Q24 of the February 2025 version and checked against the PDF. The paper's
+own backtest ended in April 2024, so its 2024 figure is part in-sample. If
+neither reading matches, the `check` results may be testing a different
+strategy from the one published.
 
 How it stays honest:
 
@@ -97,6 +99,10 @@ How it stays honest:
 - Every variant ever tried is logged, and the Deflated Sharpe Ratio corrects
   for them. Changing rules or sizing flags adds variants; changing costs does not.
 - The last 12 months are kept aside and the tool records every look at them.
+  The first `replicate`, `check` or `holdout` run locks the holdout's start
+  date in `.cache/backtest/holdout-lock.json`. After that, `--holdout-months`
+  can't move it, so no run can quietly study holdout days. Deleting that file
+  resets the lock, so it relies on you not doing that.
 - The report shows every year (including the first two, which walk-forward
   only trains on) and splits results by market mood: calm, normal or
   stressed, from SPY's volatility over the previous 20 days.

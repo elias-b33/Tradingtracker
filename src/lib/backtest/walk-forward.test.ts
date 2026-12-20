@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { PAPER_STRATEGY, runCheck, runHoldout, splitHoldout, type CheckOptions } from "./check.ts";
+import {
+  holdoutStartFor,
+  PAPER_STRATEGY,
+  runCheck,
+  runHoldout,
+  splitAt,
+  splitHoldout,
+  type CheckOptions,
+} from "./check.ts";
 import { flatSession } from "./fixtures.ts";
 import { randomWalkSessions } from "./synthetic.ts";
 import type { BacktestResult, DayResult, StrategyParams } from "./types.ts";
@@ -51,6 +59,43 @@ describe("splitHoldout", () => {
   });
 });
 
+describe("holdout lock", () => {
+  const sessions = ["2025-11-28", "2025-12-01", "2026-06-01", "2026-12-01", "2026-12-18"].map(
+    (date) => flatSession(date, () => 100, {}, 5),
+  );
+  const lock = { start: "2026-06-01", months: 6, lockedAt: "2026-06-30T12:00:00.000Z" };
+
+  it("sets the first lock from the requested months, 12 by default", () => {
+    expect(holdoutStartFor(sessions, null, undefined)).toEqual({
+      start: "2025-12-19",
+      months: 12,
+      isNew: true,
+    });
+    expect(holdoutStartFor(sessions, null, 6).start).toBe("2026-06-19");
+  });
+
+  it("refuses to turn the holdout off", () => {
+    expect(() => holdoutStartFor(sessions, null, 0)).toThrow(/can't be turned off/);
+  });
+
+  it("keeps the locked date and refuses any other length", () => {
+    expect(holdoutStartFor(sessions, lock, undefined)).toEqual({
+      start: "2026-06-01",
+      months: 6,
+      isNew: false,
+    });
+    expect(holdoutStartFor(sessions, lock, 6).start).toBe("2026-06-01");
+    expect(() => holdoutStartFor(sessions, lock, 0)).toThrow(/locked to start on 2026-06-01/);
+    expect(() => holdoutStartFor(sessions, lock, 24)).toThrow(/locked/);
+  });
+
+  it("splits at the locked date however much data arrives later", () => {
+    const split = splitAt(sessions, lock.start);
+    expect(split.inSample.map((s) => s.date)).toEqual(["2025-11-28", "2025-12-01"]);
+    expect(split.holdout.map((s) => s.date)).toEqual(["2026-06-01", "2026-12-01", "2026-12-18"]);
+  });
+});
+
 describe("runCheck calibration", () => {
   const sessions = randomWalkSessions({ days: 1600, seed: 42 });
   const options: CheckOptions = {
@@ -94,6 +139,17 @@ describe("runCheck calibration", () => {
     const labelled = outcome.regimes.reduce((sum, r) => sum + r.days, 0);
     expect(labelled).toBe(outcome.main.oosDays.length);
     expect(outcome.regimes.reduce((sum, r) => sum + r.share, 0)).toBeCloseTo(1, 12);
+  });
+
+  it("never studies a day on or after a locked holdout start", () => {
+    const start = "2020-07-01";
+    const locked = runCheck(sessions, { ...options, holdoutStart: start }, [], (s) =>
+      JSON.stringify(s),
+    );
+    expect(locked.inSample.to < start).toBe(true);
+    expect(locked.holdout!.from >= start).toBe(true);
+    expect(locked.main.oosDays.every((d) => d.date < start)).toBe(true);
+    expect(locked.allYears.at(-1)!.year).toBe(2020);
   });
 
   it("fixes the holdout's expected range before the holdout is run, and judges it by that range", () => {

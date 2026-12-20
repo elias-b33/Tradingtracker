@@ -1,12 +1,47 @@
 import { describe, expect, it } from "vitest";
 import { renderReplication } from "./report.ts";
-import { compareToPaper, monthlyReturns, PAPER_YEARLY, runReplication } from "./replicate.ts";
+import {
+  compareToPaper,
+  monthlyReturns,
+  PAPER_MONTHLY,
+  PAPER_SAMPLE_END,
+  PAPER_YEARLY,
+  runReplication,
+} from "./replicate.ts";
 import { randomWalkSessions } from "./synthetic.ts";
 
 const paperYears = Object.entries(PAPER_YEARLY).map(([year, ret]) => ({
   year: Number(year),
   ret,
 }));
+
+describe("published figures", () => {
+  it("match the table under FAQ Q24 of the Feb 2025 version", () => {
+    expect(PAPER_YEARLY).toEqual({
+      2016: -0.128,
+      2017: -0.069,
+      2018: 0.611,
+      2019: 0.069,
+      2020: 0.268,
+      2021: 0.348,
+      2022: 0.244,
+      2023: 0.372,
+      2024: 0.322,
+    });
+    // The 2024 months compound to the published year, a check on the transcription.
+    const months2024 = [0.088, -0.015, -0.004, 0.058, ...Object.values(PAPER_MONTHLY).slice(0, 8)];
+    const year = months2024.reduce((g, m) => g * (1 + m), 1) - 1;
+    expect(year).toBeCloseTo(PAPER_YEARLY[2024], 2);
+  });
+
+  it("list every month after the original backtest, starting May 2024", () => {
+    const months = Object.keys(PAPER_MONTHLY);
+    expect(PAPER_SAMPLE_END).toBe("2024-04");
+    expect(months[0]).toBe("2024-05");
+    expect(months).toHaveLength(9);
+    expect(months.every((m) => m > PAPER_SAMPLE_END)).toBe(true);
+  });
+});
 
 describe("compareToPaper", () => {
   it("calls an exact copy close", () => {
@@ -55,21 +90,19 @@ describe("runReplication", () => {
   const sessions = randomWalkSessions({ days: 1300, seed: 11 });
   const outcome = runReplication(sessions);
 
-  it("runs all four readings of the paper's rules, one of them this tool's default", () => {
-    expect(outcome.variants).toHaveLength(4);
-    expect(outcome.variants.filter((v) => v.isDefault)).toHaveLength(1);
+  it("runs both readings of the paper's stop timing, one of them this tool's default", () => {
+    expect(outcome.variants).toHaveLength(2);
     expect(outcome.defaultVariant.strategy).toMatchObject({
       lookbackDays: 14,
       bandMultiplier: 1,
       decisionEveryMinutes: 30,
       exitRule: "band_vwap",
       stopCheck: "decision",
-      fillAt: "next_open",
     });
-    const readings = new Set(
-      outcome.variants.map((v) => `${v.strategy.stopCheck}/${v.strategy.fillAt}`),
-    );
-    expect(readings.size).toBe(4);
+    expect(outcome.variants.map((v) => v.strategy.stopCheck).sort()).toEqual([
+      "decision",
+      "minute",
+    ]);
     expect(outcome.variants.every((v) => v.sizing.kind === "volTarget")).toBe(true);
     expect(outcome.variants).toContain(outcome.best);
   });
@@ -84,7 +117,7 @@ describe("runReplication", () => {
 
   it("renders every paper year and reading", () => {
     const markdown = renderReplication(outcome, { dataNote: "Random data.", holdoutNote: "none" });
-    expect(markdown).toContain("## The four readings");
+    expect(markdown).toContain("## The two readings");
     for (const year of Object.keys(PAPER_YEARLY)) expect(markdown).toContain(`| ${year} `);
     expect(markdown).toContain("not in data"); // 2021-2024 are not in this sample
   });

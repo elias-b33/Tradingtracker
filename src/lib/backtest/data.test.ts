@@ -6,10 +6,12 @@ import { fetchCalendar, fetchMinuteBars, type FetchLike } from "./alpaca.ts";
 import { PAPER_STRATEGY } from "./check.ts";
 import {
   appendTrials,
+  loadHoldoutLock,
   loadHoldoutUses,
   loadMonth,
   loadTrials,
   recordHoldoutUse,
+  saveHoldoutLock,
   saveMonth,
   trialKey,
 } from "./store.ts";
@@ -129,6 +131,18 @@ describe("local research store", () => {
       ["a", 0.3],
       ["b", 0.2],
     ]);
+  });
+
+  it("writes the holdout lock once per symbol and never moves it", async () => {
+    dir = await mkdtemp(join(tmpdir(), "bt-"));
+    await expect(loadHoldoutLock(dir, "SPY")).resolves.toBeNull();
+    const first = { symbol: "spy", start: "2025-12-19", months: 12, lockedAt: "a" };
+    await expect(saveHoldoutLock(dir, first)).resolves.toMatchObject({ symbol: "SPY" });
+    const second = await saveHoldoutLock(dir, { ...first, start: "2026-06-01", months: 6 });
+    expect(second.start).toBe("2025-12-19");
+    await expect(loadHoldoutLock(dir, "spy")).resolves.toMatchObject({ start: "2025-12-19" });
+    await saveHoldoutLock(dir, { ...first, symbol: "QQQ", start: "2026-01-02" });
+    await expect(loadHoldoutLock(dir, "QQQ")).resolves.toMatchObject({ start: "2026-01-02" });
   });
 
   it("remembers every look at the holdout", async () => {

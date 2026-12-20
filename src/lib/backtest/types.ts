@@ -46,20 +46,14 @@ export interface CalendarDay {
 export type ExitRule = "band_vwap" | "opposite_band";
 
 /**
- * When an open position's exit rule is checked. The paper's text does not pin
- * this down, so both readings are available and `replicate` compares them.
- * - "decision": only at the half-hourly decision times.
+ * When an open position's exit rule is checked. The paper says its stops "can
+ * also be triggered only on semi-hourly intervals" and its VWAP example exits
+ * at 13:00, but it also says the VWAP stop closes a position "as soon as" the
+ * price crosses it. Both readings are available and `replicate` compares them.
+ * - "decision": only at the half-hourly decision times (the likelier reading).
  * - "minute": also at every minute in between (exits only, never entries).
  */
 export type StopCheck = "decision" | "minute";
-
-/**
- * Where a decision fills.
- * - "next_open": the next minute's open, the honest default.
- * - "same_close": the close of the bar that triggered it. Optimistic, as many
- *   published backtests do; used only by `replicate` to compare with the paper.
- */
-export type FillAt = "next_open" | "same_close";
 
 /** Strategy parameters. Changing any of these is a new trial. */
 export interface StrategyParams {
@@ -72,7 +66,6 @@ export interface StrategyParams {
   /** "band_vwap" is the paper's improved stop; "opposite_band" its baseline. */
   exitRule: ExitRule;
   stopCheck: StopCheck;
-  fillAt: FillAt;
   /** Allow short positions. The paper trades both sides. */
   allowShorts: boolean;
   /** Leave the position this many minutes before the close. Paper: 0. */

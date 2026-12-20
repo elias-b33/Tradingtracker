@@ -15,8 +15,9 @@ import type {
  *
  * Honesty rules (from the stage-1 research):
  * - A decision only sees bars that have closed. It is made at the close of bar
- *   i and fills at the OPEN of bar i + 1, never at the price that triggered it
- *   (unless `fillAt` is "same_close", which exists only to mimic the paper).
+ *   i and fills at the OPEN of bar i + 1, never at the price that triggered it.
+ *   The paper does the same: orders go in just before minute HH:MM and its
+ *   slippage is measured against that minute's open.
  * - Every fill pays half the spread plus slippage; sells also pay the SEC and
  *   FINRA fees. `costMultiplier` scales all of them.
  * - The optional protective stop is checked inside every bar. If the bar opens
@@ -164,13 +165,8 @@ export function runBacktest(
         st.pending = null;
         continue;
       }
-      const reason: ExitReason = isTrailCheck ? "trail" : "signal";
-      if (strategy.fillAt === "same_close") {
-        if (shares > 0) execute(target, i, bar.c, reason);
-      } else {
-        st.pending = target;
-        st.pendingReason = reason;
-      }
+      st.pending = target;
+      st.pendingReason = isTrailCheck ? "trail" : "signal";
     }
     if (st.position !== 0) close(n - 1, bars[n - 1].c, "close");
 

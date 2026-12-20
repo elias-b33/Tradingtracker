@@ -15,8 +15,9 @@ import {
   ALPACA_SPY_COSTS,
   PAPER_STRATEGY,
   runCheck,
+  holdoutStartFor,
   runHoldout,
-  splitHoldout,
+  splitAt,
   type CheckOptions,
 } from "./check.ts";
 import { renderCheck, renderHoldout, renderReplication } from "./report.ts";
@@ -27,11 +28,13 @@ import {
   cacheDir,
   listMonths,
   loadCalendar,
+  loadHoldoutLock,
   loadHoldoutUses,
   loadMonth,
   loadTrials,
   recordHoldoutUse,
   saveCalendar,
+  saveHoldoutLock,
   saveMonth,
   saveReport,
   trialKey,
@@ -43,8 +46,8 @@ const HELP = `Usage: npm run backtest -- <command> [options]
 
 Commands
   fetch     Download 1-minute SIP bars and the NYSE calendar from Alpaca into .cache/backtest
-  replicate Run the paper's exact settings (SPY only) four ways and compare with its published
-            yearly returns, to check this code implements the strategy the paper describes
+  replicate Run the paper's exact settings (SPY only), with the VWAP stop checked both ways the
+            paper allows, and compare with its published yearly returns
   check     Walk-forward test with cost sweep, Deflated Sharpe and the go/no-go gate
   holdout   Run the frozen strategy once on the untouched holdout (needs --yes)
   demo      Run "check" on random-walk data; the correct outcome is FAIL
@@ -52,7 +55,8 @@ Commands
 Options
   --symbol SPY            Symbol to test (default SPY)
   --from 2016-01-01       First date to download (default 2016-01-01)
-  --holdout-months 12     Most recent months kept aside for the holdout (default 12)
+  --holdout-months 12     Months kept aside for the holdout (default 12). Set by the first
+                          replicate/check/holdout run, then locked to that start date
   --min-train-years 2     Years of history before the first walk-forward test year (default 2)
   --long-only             Never sell short
   --exit band_vwap        Exit rule: band_vwap (paper's improved stop) or opposite_band
@@ -75,7 +79,7 @@ function parse() {
     options: {
       symbol: { type: "string", default: "SPY" },
       from: { type: "string", default: "2016-01-01" },
-      "holdout-months": { type: "string", default: "12" },
+      "holdout-months": { type: "string" },
       "min-train-years": { type: "string", default: "2" },
       "long-only": { type: "boolean", default: false },
       exit: { type: "string", default: "band_vwap" },
@@ -143,7 +147,7 @@ function optionsFrom(values: Values): CheckOptions {
     sizing,
     costs: ALPACA_SPY_COSTS,
     startingEquity: positiveNumber(values.equity, "equity"),
-    holdoutMonths: Math.round(positiveNumber(values["holdout-months"], "holdout-months")),
+    holdoutMonths: Math.round(positiveNumber(values["holdout-months"], "holdout-months", 12)),
     minTrainYears: Math.round(positiveNumber(values["min-train-years"], "min-train-years")),
   };
 }
@@ -261,14 +265,47 @@ async function loadSessions(symbol: string): Promise<{ sessions: Session[]; note
   return { sessions, note };
 }
 
+/**
+ * Fix the holdout's start date the first time real data is split, and use
+ * the saved date on every later run.
+ */
+async function applyHoldoutLock(
+  dir: string,
+  options: CheckOptions,
+  values: Values,
+  sessions: readonly Session[],
+): Promise<{ options: CheckOptions; note: string }> {
+  const requested = values["holdout-months"] === undefined ? undefined : options.holdoutMonths;
+  let lock = await loadHoldoutLock(dir, options.symbol);
+  const chosen = holdoutStartFor(sessions, lock, requested);
+  if (!lock) {
+    lock = await saveHoldoutLock(dir, {
+      symbol: options.symbol,
+      start: chosen.start,
+      months: chosen.months,
+      lockedAt: new Date().toISOString(),
+    });
+    console.log(
+      `Holdout locked: ${lock.start} onward stays set aside on every later run, whatever --holdout-months says.`,
+    );
+  }
+  return {
+    options: { ...options, holdoutMonths: lock.months, holdoutStart: lock.start },
+    note: `Holdout start locked to ${lock.start} on ${lock.lockedAt.slice(0, 10)}.`,
+  };
+}
+
 async function commandReplicate(values: Values) {
   const options = optionsFrom(values);
   if (options.symbol !== "SPY") throw new Error("The paper's published results are for SPY only.");
   const dir = cacheDir();
-  const { sessions, note } = await loadSessions(options.symbol);
-  const { inSample, holdout } = splitHoldout(sessions, options.holdoutMonths);
+  const loaded = await loadSessions(options.symbol);
+  const { sessions } = loaded;
+  const locked = await applyHoldoutLock(dir, options, values, sessions);
+  const note = `${loaded.note} ${locked.note}`;
+  const { inSample, holdout } = splitAt(sessions, locked.options.holdoutStart!);
   if (!inSample.length) throw new Error("No in-sample sessions left after the holdout.");
-  console.log(`Running the paper's settings four ways on ${inSample.length} sessions...`);
+  console.log(`Running the paper's settings two ways on ${inSample.length} sessions...`);
   const outcome = runReplication(inSample);
   await appendTrials(
     dir,
@@ -292,9 +329,13 @@ async function commandReplicate(values: Values) {
 }
 
 async function commandCheck(values: Values) {
-  const options = optionsFrom(values);
   const dir = cacheDir();
-  const { sessions, note } = await loadSessions(options.symbol);
+  const requested = optionsFrom(values);
+  const loaded = await loadSessions(requested.symbol);
+  const { sessions } = loaded;
+  const locked = await applyHoldoutLock(dir, requested, values, sessions);
+  const options = locked.options;
+  const note = `${loaded.note} ${locked.note}`;
   const prior = await loadTrials(dir, options.symbol);
   const keyOf = (strategy: StrategyParams, sizing: Sizing) =>
     trialKey(options.symbol, strategy, sizing);
@@ -335,7 +376,8 @@ async function commandHoldout(values: Values) {
     return;
   }
   const { sessions } = await loadSessions(options.symbol);
-  const outcome = runHoldout(sessions, options);
+  const locked = await applyHoldoutLock(dir, options, values, sessions);
+  const outcome = runHoldout(sessions, locked.options);
   await recordHoldoutUse(dir, {
     at: new Date().toISOString(),
     symbol: options.symbol,
