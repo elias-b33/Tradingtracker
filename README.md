@@ -59,6 +59,41 @@ above for the Google Cloud allowlist and is not hardcoded in application logic.
 Apple sign-in is intentionally inactive, so no Apple Developer configuration is
 needed. Email/password sign-in remains enabled independently.
 
+## Strategy backtester (research only)
+
+`npm run backtest` tests one intraday strategy on SPY before any bot is built:
+the "noise area" momentum rule with a VWAP trailing stop (Zarattini, Aziz &
+Barbon, 2024). It only reads market data and never places orders. Background
+and the staged plan are in `reports/Day trading bot approach.md`.
+
+```powershell
+npm run backtest -- fetch     # download SPY 1-minute bars since 2016 (needs Alpaca keys in .env)
+npm run backtest -- check     # walk-forward test, cost sweep and the go/no-go gate
+npm run backtest -- holdout --yes   # one-time test on the untouched last 12 months
+npm run backtest -- demo      # the same check on random prices; it should FAIL
+```
+
+`fetch` uses `ALPACA_API_KEY_ID` and `ALPACA_API_SECRET_KEY`; free paper-trading
+keys work, because consolidated (SIP) bars are free once they are 15 minutes
+old. Data, the trial log, the holdout ledger and reports stay in the
+git-ignored `.cache/backtest/` folder.
+
+How it stays honest:
+
+- Decisions use only closed bars and fill at the next minute's open.
+- Every fill pays half of SPY's one-cent spread plus slippage; sells add SEC
+  and FINRA fees. The check repeats everything at 0.5x, 1x, 2x and 3x costs.
+- Each year is traded with settings chosen from earlier years only
+  (walk-forward), from a grid of 12 variants.
+- Every variant ever tried is logged, and the Deflated Sharpe Ratio corrects
+  for them. Changing rules or sizing flags adds variants; changing costs does not.
+- The last 12 months are kept aside and the tool records every look at them.
+
+The gate passes only if the strategy is profitable at 2x costs, most
+walk-forward years are positive, the Deflated Sharpe is at least 0.95 and
+fewer than about 45 variants were tried. If it fails, the plan is to stop,
+not to tune until it passes. `npm run backtest -- help` lists the options.
+
 ## Quality checks
 
 ```powershell

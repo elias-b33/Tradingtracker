@@ -15,6 +15,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "backtest": "node --env-file-if-exists=.env src/lib/backtest/cli.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },
