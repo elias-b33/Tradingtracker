@@ -53,7 +53,8 @@ function harness(
     journal,
     runId: "test",
     pollMs: 100,
-    stopRequested: () => stopAtMs !== null && clock.now() >= stopAtMs,
+    stopRequested: () =>
+      stopAtMs !== null && clock.now() >= stopAtMs ? "the bot's window was closed" : false,
     log: (line) => logs.push(line),
   };
   const settings: BotSettings = {
@@ -229,7 +230,8 @@ describe("paper bot safety limits", () => {
     const last = summaries[summaries.length - 1];
     expect(last.date).toBe(traded.date);
     expect(last.outcome).toBe("stopped");
-    expect(h.journal.all(last.date).some((e) => e.type === "stopped")).toBe(true);
+    const stopped = h.journal.all(last.date).find((e) => e.type === "stopped");
+    expect(stopped?.reason).toBe("the bot's window was closed");
     expect(await h.broker.position()).toBe(0);
     const flatten = h.journal
       .all(last.date)
@@ -333,5 +335,85 @@ describe("paper bot safety limits", () => {
     const shares = h.journal.all(traded.date).find((e) => e.type === "shares")!;
     expect(shares.shares).toBe(Math.floor(10_000 / Number(shares.dayOpen)));
     expect(traded.equityStart).toBe(10_000);
+  });
+});
+
+/** The first day the default bot trades, with its first entry's decision minute. */
+async function firstEntry() {
+  const probe = harness();
+  const days = await runBot(probe.settings, probe.deps, { maxDays: 15 });
+  const day = days.find((s) => s.orders > 0)!;
+  const entry = probe.journal
+    .all(day.date)
+    .find((e) => e.type === "fill" && e.purpose === "entry")!;
+  const session = probe.sessions.find((s) => s.date === day.date)!;
+  return { date: day.date, k: Number(entry.k), openMs: openMsOf(session), days };
+}
+
+describe("paper bot after a stall (the computer slept)", () => {
+  it("skips the checks it missed instead of trading on old prices", async () => {
+    const { date, k, openMs } = await firstEntry();
+    const h = harness();
+    // Asleep from five minutes before the entry decision until seven after it.
+    h.clock.stallAt(openMs + (k - 5) * 60_000, 12 * 60_000);
+    const summaries = await runBot(h.settings, h.deps, { maxDays: 15 });
+
+    const events = h.journal.all(date);
+    const missed = events.find((e) => e.type === "missed_checks");
+    expect(missed).toBeDefined();
+    expect(missed!.decisions).toContain(k);
+    expect(events.some((e) => e.type === "order" && e.k === k)).toBe(false);
+    // Every order went in within seconds of the minute it was decided for.
+    for (const day of summaries) {
+      const session = h.sessions.find((s) => s.date === day.date)!;
+      for (const e of h.journal.all(day.date)) {
+        if (e.type !== "order" || e.purpose === "leftover") continue;
+        const due = openMsOf(session) + Number(e.k) * 60_000;
+        expect(Date.parse(e.at) - due).toBeLessThan(30_000);
+      }
+    }
+    expect(await h.broker.position()).toBe(0);
+  });
+
+  it("says so when it wakes after the close still holding, and closes at the next open", async () => {
+    const probe = harness();
+    const probeDays = await runBot(probe.settings, probe.deps, { maxDays: 20 });
+    const heldToClose = probeDays.find((s) =>
+      probe.journal.all(s.date).some((e) => e.type === "fill" && e.purpose === "close"),
+    )!;
+    const index = probeDays.indexOf(heldToClose);
+    const session = probe.sessions.find((s) => s.date === heldToClose.date)!;
+    const closeMs = openMsOf(session) + session.bars.length * 60_000;
+
+    const h = harness();
+    h.clock.stallAt(closeMs - 5 * 60_000, 25 * 60_000);
+    const summaries = await runBot(h.settings, h.deps, { maxDays: index + 2 });
+    const day = summaries[index];
+    expect(day.date).toBe(heldToClose.date);
+    expect(day.outcome).toBe("halted");
+    expect(day.reason).toMatch(/closed/);
+    const events = h.journal.all(day.date);
+    expect(events.some((e) => e.type === "open_overnight")).toBe(true);
+    expect(events.filter((e) => e.type === "order").every((e) => Date.parse(e.at) < closeMs)).toBe(
+      true,
+    );
+
+    const next = h.journal.all(summaries[index + 1].date);
+    expect(next.some((e) => e.type === "leftover")).toBe(true);
+    expect(next.find((e) => e.type === "fill" && e.purpose === "leftover")?.k).toBe(0);
+    expect(await h.broker.position()).toBe(0);
+  });
+
+  it("stops while waiting for a late bar without opening a position", async () => {
+    const { date, k, openMs } = await firstEntry();
+    const stopAt = openMs + k * 60_000 + 4_000; // inside the wait for bar k − 1
+    const h = harness({}, {}, stopAt);
+    h.market.missing.set(date, new Set([k - 1]));
+    const summaries = await runBot(h.settings, h.deps, { maxDays: 15 });
+    const last = summaries[summaries.length - 1];
+    expect(last.date).toBe(date);
+    expect(last.outcome).toBe("stopped");
+    expect(h.journal.all(date).some((e) => e.type === "order")).toBe(false);
+    expect(await h.broker.position()).toBe(0);
   });
 });

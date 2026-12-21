@@ -154,14 +154,22 @@ Safety limits:
   unexpected error.
 - A 3% protective stop order rests at Alpaca while a position is open
   (`--stop`, 0 to turn off), so a crash or a lost connection can't leave a
-  position unprotected. To test exactly what the bot trades, add `--stop 3`
-  to `check`.
+  position unprotected during the day. That order expires at the close, so a
+  bot that dies mid-day can still leave a position open overnight; the bot
+  closes it at the next open. To test exactly what the bot trades, add
+  `--stop 3` to `check`.
 - The broker's position is treated as the truth and re-read before every
   decision. Any position found when a day starts is closed first, and
   everything is closed a minute before the close.
-- `stop`, or Ctrl-C in the bot's window, flattens and exits. A second Ctrl-C
-  exits at once without closing anything. The kill switch stays on until
-  `resume`. Only one bot can run at a time.
+- `stop`, Ctrl-C, closing the bot's window or shutting the computer down
+  closes the position and exits. When the window closes, Windows allows
+  about 10 seconds, enough for one market order. A second Ctrl-C exits at
+  once without closing anything. The kill switch stays on until `resume`.
+  Only one bot can run at a time.
+- If the computer sleeps or the bot stalls, it skips the checks it missed
+  instead of trading on their old prices, and carries on from the current
+  minute. If it wakes after the close still holding a position, it says so
+  and closes it at the next open.
 - Leverage is capped at 4x. `--capital 10000` sizes as if the account held at
   most that much.
 

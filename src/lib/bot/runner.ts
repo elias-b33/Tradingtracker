@@ -43,8 +43,11 @@ export interface RunnerDeps {
   market: MarketData;
   clock: Clock;
   journal: JournalSink;
-  /** True once the kill switch is pulled (the STOP file, or Ctrl-C). */
-  stopRequested: () => boolean;
+  /**
+   * Truthy once the bot should stop (the STOP file, Ctrl-C, the window
+   * closing): true, or a short reason to journal.
+   */
+  stopRequested: () => boolean | string;
   /** Distinguishes this run's orders from any earlier run's. */
   runId: string;
   log?: (line: string) => void;
@@ -99,6 +102,11 @@ export function newYorkDate(ms: number): string {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(ms));
+}
+
+function stopReason(deps: RunnerDeps): string {
+  const requested = deps.stopRequested();
+  return typeof requested === "string" && requested ? requested : "kill switch";
 }
 
 /** Sleep until `ms`, waking at least once a second to check the kill switch. */
@@ -201,7 +209,7 @@ class DayRunner {
       );
 
       if (!(await waitUntil(this.deps, plan.openMs + this.settings.settleMs))) {
-        throw new Halt("stopped", "kill switch before the open");
+        throw new Halt("stopped", `${stopReason(this.deps)}, before the open`);
       }
       await this.closeLeftover();
       await this.tradeSession(plan);
@@ -225,8 +233,12 @@ class DayRunner {
     return newYorkMinuteToUtcMs(this.day.date, parseHm(this.day.open));
   }
 
+  private closeMs(): number {
+    return newYorkMinuteToUtcMs(this.day.date, parseHm(this.day.close));
+  }
+
   private async tradeSession(plan: DayPlan): Promise<void> {
-    const { strategy, settleMs, exitLeadMs } = this.settings;
+    const { strategy, settleMs, exitLeadMs, staleAfterMs } = this.settings;
     const lastK = lastLiveMinute(plan, exitLeadMs, settleMs);
     const exitMs = exitTimeMs(plan, exitLeadMs);
     const firstK = Math.max(
@@ -239,8 +251,13 @@ class DayRunner {
       // While holding, look every minute: for the daily loss limit, for a
       // protective stop that filled, and for the minute-by-minute exit rule.
       if (!decisionTime && this.position === 0) continue;
-      if (!(await waitUntil(this.deps, plan.openMs + k * 60_000 + settleMs))) {
-        throw new Halt("stopped", "kill switch");
+      const dueMs = plan.openMs + k * 60_000 + settleMs;
+      if (!(await waitUntil(this.deps, dueMs))) throw new Halt("stopped", stopReason(this.deps));
+      if (this.deps.clock.now() - dueMs > staleAfterMs) {
+        // The computer slept or the bot stalled: skip what was missed and pick
+        // up at the current minute rather than act on old prices.
+        k = (await this.skipMissed(plan, k, lastK)) - 1;
+        continue;
       }
       await this.syncPosition(k);
       await this.checkLoss(k);
@@ -273,12 +290,44 @@ class DayRunner {
         );
       }
       if (!ev.decision || !acts) continue;
+      if (this.deps.stopRequested()) throw new Halt("stopped", stopReason(this.deps));
+      if (this.deps.clock.now() - dueMs > staleAfterMs) {
+        k = (await this.skipMissed(plan, k, lastK)) - 1;
+        continue;
+      }
       await this.moveTo(ev.decision.target, k, ev.dayOpen);
     }
 
-    if (!(await waitUntil(this.deps, exitMs))) throw new Halt("stopped", "kill switch");
+    if (!(await waitUntil(this.deps, exitMs))) throw new Halt("stopped", stopReason(this.deps));
     await this.flatten(this.exitIndex(plan, exitMs), "close");
     this.log("Flat for the day.");
+  }
+
+  /**
+   * Journal the checks a stall made the bot miss, from minute k on, and
+   * return the first minute that is still current.
+   */
+  private async skipMissed(plan: DayPlan, k: number, lastK: number): Promise<number> {
+    const { settleMs, staleAfterMs, strategy } = this.settings;
+    const now = this.deps.clock.now();
+    const resume = Math.max(
+      k + 1,
+      Math.ceil((now - staleAfterMs - plan.openMs - settleMs) / 60_000),
+    );
+    const decisions: number[] = [];
+    for (let j = k; j < resume && j <= lastK; j++) {
+      if (isDecisionMinute(strategy, j)) decisions.push(j);
+    }
+    if (decisions.length || this.position !== 0) {
+      const lateMs = now - (plan.openMs + k * 60_000 + settleMs);
+      await this.emit("missed_checks", { from: k, to: resume - 1, lateMs, decisions });
+      this.log(
+        `Running ${Math.round(lateMs / 1000)} s late (was the computer asleep?). ` +
+          `Skipped ${decisions.length} decision${decisions.length === 1 ? "" : "s"} rather than ` +
+          "trade on old prices; carrying on from the current minute.",
+      );
+    }
+    return resume;
   }
 
   private exitIndex(plan: DayPlan, ms: number): number {
@@ -321,6 +370,7 @@ class DayRunner {
     const until = plan.openMs + k * 60_000;
     const deadline = until + this.settings.settleMs + this.settings.barWaitMs;
     for (;;) {
+      if (this.deps.stopRequested()) throw new Halt("stopped", stopReason(this.deps));
       const raw = await this.deps.market.todayBars(this.symbol, this.day, until);
       const hasLatest = raw.some((bar) => bar.t === until - 60_000);
       if (hasLatest || this.deps.clock.now() >= deadline) {
@@ -385,6 +435,13 @@ class DayRunner {
     qty: number,
     essential: boolean,
   ): Promise<{ qty: number; price: number }> {
+    if (this.deps.clock.now() >= this.closeMs()) {
+      // A market order now would only fill at the next open.
+      throw new Halt(
+        "halted",
+        `the market had closed by the time the ${purpose} order was due (was the computer asleep?)`,
+      );
+    }
     const state = await this.submit(k, purpose, { side, qty, type: "market", essential });
     const fill = await this.waitFill(state, purpose);
     await this.emit("fill", {
@@ -492,6 +549,10 @@ class DayRunner {
   private async emergencyFlatten(): Promise<void> {
     const now = this.deps.clock.now();
     if (now < this.openMs()) return; // nothing can fill before the open
+    if (now >= this.closeMs()) {
+      await this.reportOpenAfterClose();
+      return;
+    }
     const plan = this.plan;
     const k = plan ? this.exitIndex(plan, now) : 0;
     try {
@@ -501,6 +562,25 @@ class DayRunner {
       await this.emit("flatten_failed", { message }).catch(() => undefined);
       this.log(
         `COULD NOT CLOSE THE POSITION: ${message}. Check the Alpaca paper dashboard and close it there.`,
+      );
+    }
+  }
+
+  /** After the close nothing can be sold today: say what is still held. */
+  private async reportOpenAfterClose(): Promise<void> {
+    try {
+      const held = await this.deps.broker.position(this.symbol);
+      if (held === 0) return;
+      await this.emit("open_overnight", { shares: held });
+      this.log(
+        `STILL HOLDING ${held} ${this.symbol} SHARES AFTER THE CLOSE. The bot closes them at the ` +
+          "next open if it is running then; otherwise close them in the Alpaca paper dashboard.",
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.emit("flatten_failed", { message }).catch(() => undefined);
+      this.log(
+        `Could not check the position after the close: ${message}. Check the Alpaca dashboard.`,
       );
     }
   }

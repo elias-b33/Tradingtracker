@@ -96,6 +96,11 @@ export interface BotSettings {
   exitLeadMs: number;
   /** Longest to wait for a market order to fill before giving up for the day. */
   fillTimeoutMs: number;
+  /**
+   * A check this late (the computer slept, or the bot stalled) is skipped: its
+   * prices are out of date, and acting on them would trade on old news.
+   */
+  staleAfterMs: number;
 }
 
 export const DEFAULT_LIMITS = {
@@ -105,4 +110,5 @@ export const DEFAULT_LIMITS = {
   barWaitMs: 6_000,
   exitLeadMs: 60_000,
   fillTimeoutMs: 30_000,
+  staleAfterMs: 30_000,
 } as const;

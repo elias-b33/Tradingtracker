@@ -31,6 +31,7 @@ import {
 import { AlpacaMarket, shiftDate } from "./market.ts";
 import { reconcile, renderReconciliation, settingsFromJournal } from "./reconcile.ts";
 import { newYorkDate, newYorkTime, runBot } from "./runner.ts";
+import { describeSignal, handleStopSignals } from "./signals.ts";
 import { DEFAULT_LIMITS, type BotSettings, type Clock } from "./types.ts";
 
 const HELP = `Usage: npm run bot -- <command> [options]
@@ -39,7 +40,8 @@ Paper trading only: orders go to Alpaca's paper account (fake money). There is n
 
 Commands
   run       Trade every market day until stopped (sleeps until 10 minutes before each open).
-            Keep the computer awake from 9:20 to 16:00 New York time.
+            Keep the computer awake from 9:20 to 16:00 New York time. Ctrl-C, closing the
+            window or shutting down closes the position first
   status    Paper account, position, and whether the bot or the kill switch is on
   stop      Kill switch: a running bot closes its position within seconds and exits.
             It stays on (run refuses to start) until "resume"
@@ -252,15 +254,35 @@ async function commandRun(values: Values) {
     lockFile(dir),
     JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
   );
-  let interrupted = false;
-  process.on("SIGINT", () => {
-    if (interrupted) {
-      console.log("\nExiting at once. CHECK THE ALPACA PAPER DASHBOARD for an open position.");
+  // Ctrl-C, Ctrl-Break, closing the window and a system shutdown all close
+  // the position before exiting.
+  let stopReason: string | null = null;
+  let windowGone = false;
+  const say = (line: string) => {
+    if (!windowGone) console.log(line);
+  };
+  // Writing to a window that is closing can fail; that must not stop the flatten.
+  process.stdout.on("error", () => undefined);
+  process.stderr.on("error", () => undefined);
+  handleStopSignals(
+    process,
+    (signal) => {
+      stopReason = describeSignal(signal);
+      if (signal === "SIGHUP") {
+        windowGone = true;
+        return;
+      }
+      say(
+        signal === "SIGTERM"
+          ? "\nShutting down: closing any position first."
+          : "\nStopping: closing any position first. Press Ctrl-C again to exit at once.",
+      );
+    },
+    () => {
+      say("\nExiting at once. CHECK THE ALPACA PAPER DASHBOARD for an open position.");
       process.exit(130);
-    }
-    interrupted = true;
-    console.log("\nStopping: closing any position first. Press Ctrl-C again to exit at once.");
-  });
+    },
+  );
 
   console.log(`PAPER TRADING (fake money). Account equity ${money(account.equity)}.`);
   console.log(describeSettings(settings));
@@ -276,21 +298,23 @@ async function commandRun(values: Values) {
         clock,
         journal: new FileJournal(dir),
         runId: randomUUID().slice(0, 8),
-        stopRequested: () => interrupted || existsSync(stopFile(dir)),
-        log: (line) => console.log(line),
+        stopRequested: () =>
+          stopReason ??
+          (existsSync(stopFile(dir)) ? 'the kill switch ("npm run bot -- stop")' : false),
+        log: say,
       },
       { once: Boolean(values.once) },
     );
     const last = summaries[summaries.length - 1];
-    if (existsSync(stopFile(dir))) {
-      console.log('Stopped by the kill switch. It stays on until "npm run bot -- resume".');
+    if (stopReason) {
+      say(`Stopped (${stopReason}).`);
+    } else if (existsSync(stopFile(dir))) {
+      say('Stopped by the kill switch. It stays on until "npm run bot -- resume".');
     } else if (last) {
-      console.log(
-        `Finished after ${summaries.length} day(s); last day ${last.date}: ${last.outcome}.`,
-      );
+      say(`Finished after ${summaries.length} day(s); last day ${last.date}: ${last.outcome}.`);
     }
     if (last && last.orders > 0) {
-      console.log('Compare with the backtest 15 minutes after the close: "npm run bot -- report".');
+      say('Compare with the backtest 15 minutes after the close: "npm run bot -- report".');
     }
   } finally {
     await rm(lockFile(dir), { force: true });

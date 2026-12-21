@@ -18,6 +18,7 @@ import type {
 
 export class FakeClock implements Clock {
   private ms: number;
+  private stall: { atMs: number; forMs: number } | null = null;
 
   constructor(startMs: number) {
     this.ms = startMs;
@@ -27,8 +28,19 @@ export class FakeClock implements Clock {
     return this.ms;
   }
 
+  /** Act like a computer going to sleep: the first sleep that reaches `atMs` wakes `forMs` late. */
+  stallAt(atMs: number, forMs: number): void {
+    this.stall = { atMs, forMs };
+  }
+
   async sleep(ms: number): Promise<void> {
-    this.ms += Math.max(0, ms);
+    const target = this.ms + Math.max(0, ms);
+    if (this.stall && this.ms < this.stall.atMs && target >= this.stall.atMs) {
+      this.ms = target + this.stall.forMs;
+      this.stall = null;
+      return;
+    }
+    this.ms = target;
   }
 }
 
