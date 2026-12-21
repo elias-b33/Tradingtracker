@@ -122,6 +122,65 @@ that range is centred on a profit and the result is not below its 5th
 percentile: a real edge can lose money in one year, and a dead one can get
 lucky.
 
+## Paper-trading bot (fake money only)
+
+`npm run bot` trades the same strategy on Alpaca's **paper** account, so you
+can watch it work with fake money and compare what it does with the
+backtest. There is no live mode: orders only ever go to
+`paper-api.alpaca.markets`, which rejects live keys. Every decision goes
+through the same rule code the backtester uses.
+
+```powershell
+npm run bot -- run        # trade every market day until stopped (add --once for one day)
+npm run bot -- status     # paper account, position, kill switch
+npm run bot -- stop       # kill switch: the bot closes its position and exits
+npm run bot -- resume     # turn the kill switch off again
+npm run bot -- flatten    # close the position now
+npm run bot -- report     # compare the latest day with the backtest (15+ minutes after the close)
+```
+
+It runs on your own computer: start it any time and it sleeps until ten
+minutes before the next open. Keep the computer awake from 9:20 to 16:00 New
+York time. It needs paper keys in `.env` (the same two variables as the
+backtester). It takes the same strategy flags as `check`, for example
+`--long-only` or `--every 30`, so trade what you tested. `npm run bot -- help`
+lists them all.
+
+Safety limits:
+
+- Losing 3% of the day's starting equity (`--max-daily-loss`) closes
+  everything and stops trading for the day. So does reaching 30 orders
+  (`--max-orders`), an order that doesn't fill within 30 seconds, or any
+  unexpected error.
+- A 3% protective stop order rests at Alpaca while a position is open
+  (`--stop`, 0 to turn off), so a crash or a lost connection can't leave a
+  position unprotected. To test exactly what the bot trades, add `--stop 3`
+  to `check`.
+- The broker's position is treated as the truth and re-read before every
+  decision. Any position found when a day starts is closed first, and
+  everything is closed a minute before the close.
+- `stop`, or Ctrl-C in the bot's window, flattens and exits. A second Ctrl-C
+  exits at once without closing anything. The kill switch stays on until
+  `resume`. Only one bot can run at a time.
+- Leverage is capped at 4x. `--capital 10000` sizes as if the account held at
+  most that much.
+
+Every decision, order and fill is written to `.cache/bot/journal/`, one file
+per day. `report` checks the day's fills against Alpaca's own records,
+reruns the backtest on the same day with the full consolidated tape, and
+shows the slippage on each trade and any trade only one of them made.
+Reports are saved in `.cache/bot/reports/`.
+
+Expect small differences from the backtest. The free real-time feed is IEX,
+about 2% of the volume, so a price that only just crosses a band can look
+different from the full tape. Market orders go in a few seconds after each
+decision minute starts. And the bot leaves a minute before the close (15:59
+on a normal day), while the backtest exits on the closing price.
+`--feed sip` uses the full tape in real time, which needs Alpaca's paid
+plan. Tests run the bot through simulated months and check that it makes
+exactly the backtest's trades; it has not yet been run against the real
+Alpaca API.
+
 ## Quality checks
 
 ```powershell

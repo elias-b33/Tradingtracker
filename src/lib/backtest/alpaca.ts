@@ -2,12 +2,12 @@ import type { RawBar } from "./sessions.ts";
 import type { CalendarDay } from "./types.ts";
 
 /**
- * Minimal Alpaca client for historical research data. It only READS: the
- * exchange calendar and 1-minute bars. It never touches orders or accounts.
+ * Minimal Alpaca client for market data. It only READS: the exchange calendar
+ * and 1-minute bars. It never touches orders or accounts.
  *
  * Bars come from the consolidated SIP feed, which the free plan serves for
- * anything older than 15 minutes (the free real-time feed is IEX only, about
- * 2% of volume, so it is not used for backtests).
+ * anything older than 15 minutes. The free real-time feed is IEX only (about
+ * 2% of volume), so backtests use SIP and the paper bot uses IEX for today.
  */
 export interface AlpacaCredentials {
   keyId: string;
@@ -15,6 +15,8 @@ export interface AlpacaCredentials {
 }
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export type BarFeed = "sip" | "iex";
 
 export function credentialsFromEnv(
   env: Record<string, string | undefined>,
@@ -121,14 +123,14 @@ interface AlpacaBar {
   vw?: number;
 }
 
-/** All 1-minute SIP bars for one symbol between two instants, following page tokens. */
+/** All 1-minute bars for one symbol between two instants (SIP unless asked), following page tokens. */
 export async function fetchMinuteBars(
   creds: AlpacaCredentials,
   symbol: string,
   startIso: string,
   endIso: string,
   fetchFn: FetchLike = fetch,
-  options: { minIntervalMs?: number } = {},
+  options: { minIntervalMs?: number; feed?: BarFeed } = {},
 ): Promise<RawBar[]> {
   const minIntervalMs = options.minIntervalMs ?? 320; // stays under 200 requests/minute
   const out: RawBar[] = [];
@@ -141,7 +143,7 @@ export async function fetchMinuteBars(
       end: endIso,
       limit: "10000",
       adjustment: "split",
-      feed: "sip",
+      feed: options.feed ?? "sip",
       sort: "asc",
     });
     if (pageToken) params.set("page_token", pageToken);

@@ -1,5 +1,5 @@
-import { noiseBands, noiseSigmas, targetPosition } from "./noise-area.ts";
-import { stdev } from "./stats.ts";
+import { noiseSigmas } from "./noise-area.ts";
+import { dayLeverage, decideAt } from "./rules.ts";
 import type {
   BacktestConfig,
   BacktestResult,
@@ -47,20 +47,12 @@ export function runBacktest(
     const previousClose = sessions[s - 1].bars[sessions[s - 1].bars.length - 1].c;
     const dayOpen = bars[0].o;
 
-    let leverage: number;
-    if (sizing.kind === "fixed") {
-      leverage = sizing.leverage;
-    } else {
-      if (s < sizing.lookbackDays + 1) continue;
-      const rets: number[] = [];
-      for (let j = s - sizing.lookbackDays; j < s; j++) {
-        const a = sessions[j - 1].bars[sessions[j - 1].bars.length - 1].c;
-        const b = sessions[j].bars[sessions[j].bars.length - 1].c;
-        rets.push(b / a - 1);
-      }
-      const vol = stdev(rets);
-      leverage = vol > 0 ? Math.min(sizing.maxLeverage, sizing.dailyTarget / vol) : 0;
-    }
+    const lookback = sizing.kind === "volTarget" ? sizing.lookbackDays + 1 : 0;
+    const priorCloses = sessions
+      .slice(Math.max(0, s - lookback), s)
+      .map((prior) => prior.bars[prior.bars.length - 1].c);
+    const leverage = dayLeverage(sizing, priorCloses);
+    if (leverage === null) continue;
 
     const equityStart = equity;
     const shares = Math.floor((equityStart * leverage) / dayOpen);
@@ -141,32 +133,24 @@ export function runBacktest(
       cumPv += bar.vw * bar.v;
       cumV += bar.v;
 
-      const k = i + 1; // minutes since the open, once this bar has closed
-      if (k >= lastFillIndex) continue;
-      const isDecision =
-        k % strategy.decisionEveryMinutes === 0 && k >= strategy.decisionEveryMinutes;
-      const isTrailCheck = !isDecision && strategy.stopCheck === "minute" && st.position !== 0;
-      if (!isDecision && !isTrailCheck) continue;
-      const sig = sigma[k];
-      if (!Number.isFinite(sig)) continue;
-      const { upper, lower } = noiseBands(sig, dayOpen, previousClose, strategy.bandMultiplier);
-      let target = targetPosition({
-        rule: strategy.exitRule,
+      const decision = decideAt({
+        strategy,
+        k: i + 1, // minutes since the open, once this bar has closed
+        lastFillIndex,
+        sigma: sigma[i + 1],
+        dayOpen,
+        previousClose,
         price: bar.c,
-        upper,
-        lower,
         vwap: cumV > 0 ? cumPv / cumV : bar.c,
-        current: st.position,
-        allowShorts: strategy.allowShorts,
+        position: st.position,
       });
-      // Between decision times the rule may only close a position, never open or flip one.
-      if (isTrailCheck && target !== st.position) target = 0;
-      if (target === st.position) {
+      if (!decision) continue;
+      if (decision.target === st.position) {
         st.pending = null;
         continue;
       }
-      st.pending = target;
-      st.pendingReason = isTrailCheck ? "trail" : "signal";
+      st.pending = decision.target;
+      st.pendingReason = decision.reason;
     }
     if (st.position !== 0) close(n - 1, bars[n - 1].c, "close");
 
