@@ -122,6 +122,30 @@ that range is centred on a profit and the result is not below its 5th
 percentile: a real edge can lose money in one year, and a dead one can get
 lucky.
 
+### First result on real prices (December 2026): not good enough
+
+Run without Alpaca keys, on free S&P 500 index minute prices from
+histdata.com (November 2010 to 19 December 2025), scaled to SPY's price. The
+last 12 months were left out and are still unseen.
+
+- **The code matches the paper.** Monthly returns have a 0.97 correlation
+  with the published ones over 102 months.
+- **The gate says FAIL, narrowly.** Deflated Sharpe 0.93; it needs 0.95. The
+  other tests passed. From 2016 on, the years `fetch` covers, it scores 0.87.
+- **The profit is small.** Walk-forward, after costs and without leverage, it
+  made 3.6% a year against 13.8% for holding SPY (before dividends), with a
+  worst drop of 6.9% against 34.1%.
+- **It has been weaker since publication.** The paper's fixed rules made
+  about 4.9% a year up to April 2024 and about 0.9% a year after it. That
+  second stretch is only 412 days, too short to prove the edge is gone.
+
+This is a preliminary answer, not the final one. The source has no volume, so
+VWAP used SPY's typical volume pattern, and it is missing 247 days, 110 of
+them in 2023, a good year in the paper. Removing 26 days that looked like bad
+data turned the result into a PASS, but most were real days, including the
+March 2020 crash, so that version doesn't count. `fetch` and `check` with
+complete SPY data settle it.
+
 ## Paper-trading bot (fake money only)
 
 `npm run bot` trades the same strategy on Alpaca's **paper** account, so you
