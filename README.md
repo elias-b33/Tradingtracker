@@ -189,6 +189,11 @@ plan. Tests run the bot through simulated months and check that it makes
 exactly the backtest's trades; it has not yet been run against the real
 Alpaca API.
 
+`tools/bot-simulator.html` is a standalone page for trying the idea without an
+account: it runs the same rules on simulated prices in the browser (three
+kinds of invented market) and draws each day's bands, VWAP and trades. Open
+the file in a browser; it loads nothing from the network.
+
 ## Quality checks
 
 ```powershell

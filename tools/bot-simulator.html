@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intraday bot simulator</title>
+<meta name="claude:search" content="An interactive simulator of an intraday stock-market momentum strategy. Pick a kind of simulated market and the strategy's settings, then step through each trading day to see the price, the noise bands, VWAP and every trade, with the running result against simply holding. Dark trading-terminal look, like a charting app with a backtest panel.">
+<style>
+:root{color-scheme:dark;--bg:#000;--el:#121212;--el2:#1e1e1e;--ink:#dbdbdb;--strong:#fff;--mute:#8c8c8c;--line:#2e2e2e;--grid:#1c1c1c;--acc:#2962ff;--band:#4c7dff;--up:#089981;--down:#f23645;--vw:#e76624}
+*{box-sizing:border-box;min-width:0}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,Ubuntu,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+.band{padding-block:clamp(24px,3.5vw,56px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0 0 10px;color:var(--strong);font-weight:700;letter-spacing:-.01em}
+h2{font-size:clamp(22px,2.6vw,30px);line-height:1.15;margin:0 0 14px;color:var(--strong);font-weight:700}
+h3{font-size:17px;margin:0 0 6px;color:var(--strong)}
+p{margin:0 0 12px;max-width:70ch}
+.lede{color:var(--ink);font-size:17px}
+.note{color:var(--mute);font-size:14px}
+a{color:#7fa2ff}
+header.band{padding-bottom:12px}
+.work{padding-top:8px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--el);border:1px solid var(--line);border-radius:8px}
+.stage{padding:14px 14px 10px}
+.daynav{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.daynav .lab{font-weight:700;color:var(--strong);margin-right:auto;font-size:18px}
+.daynav .lab span{color:var(--mute);font-weight:400;font-size:15px}
+button{font:inherit;font-size:15px;color:var(--strong);background:var(--el2);border:1px solid #3d3d3d;border-radius:6px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{background:#2a2a2a}
+button.primary{background:var(--acc);border-color:var(--acc)}
+button.primary:hover{background:#1f54e6}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #7fa2ff;outline-offset:2px}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:32px}
+#day{margin:2px 0 4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin:4px 0 6px}
+.legend i{display:inline-block;width:18px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
+.legend .bandsw{height:10px;border:1.5px solid var(--band);background:rgba(76,125,255,.16);border-radius:2px}
+.legend b{font-weight:400;margin-right:5px}
+.chartbox{position:relative}
+#dayChart{display:block;width:100%;height:clamp(300px,50vh,500px);touch-action:pan-y}
+#eqChart{display:block;width:100%;height:clamp(220px,32vh,320px);touch-action:pan-y;cursor:pointer}
+svg text{font:12px -apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,sans-serif;fill:var(--mute)}
+svg .halo{paint-order:stroke;stroke:var(--el);stroke-width:4px;stroke-linejoin:round}
+.tip{position:absolute;pointer-events:none;background:var(--el2);border:1px solid #3d3d3d;border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.45;color:var(--ink);min-width:150px;max-width:240px;box-shadow:0 4px 16px rgba(0,0,0,.5);z-index:2}
+.tip b{color:var(--strong)}
+.tip .row{display:flex;justify-content:space-between;gap:12px}
+.tip .why{margin-top:4px;padding-top:4px;border-top:1px solid #3d3d3d;color:var(--strong)}
+#daySummary{margin:10px 2px 4px;max-width:none}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:400}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pos{color:#22c3a6}.neg{color:#ff5c69}
+.side-l{color:#22c3a6}.side-s{color:#ff5c69}
+aside.panel{padding:16px}
+fieldset{border:0;margin:0 0 16px;padding:0}
+legend,.flab{font-size:14px;color:var(--mute);margin-bottom:6px;display:block;padding:0}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label{display:flex;align-items:center;justify-content:center;text-align:center;min-height:44px;border-radius:6px;font-size:14px;line-height:1.2;padding:4px;cursor:pointer;color:var(--ink)}
+.seg input:checked+label{background:var(--acc);color:#fff}
+.seg input:focus-visible+label{outline:2px solid #7fa2ff;outline-offset:1px}
+#marketNote{font-size:14px;color:var(--mute);margin:8px 0 0}
+.field{margin-bottom:14px}
+.field .flab{display:flex;justify-content:space-between}
+.field .flab output{color:var(--strong)}
+select{font:inherit;font-size:16px;color:var(--strong);background:var(--el2);border:1px solid #3d3d3d;border-radius:6px;min-height:44px;padding:0 10px;width:100%}
+.check{display:flex;align-items:center;gap:10px;min-height:40px;font-size:15px;cursor:pointer}
+.check input{width:20px;height:20px;accent-color:var(--acc)}
+.btns{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:6px}
+.results{background:#0a0a0a;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:18px 0 20px}
+@media(max-width:700px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.fig{background:#0a0a0a;padding:14px 16px}
+.fig .k{font-size:14px;color:var(--mute)}
+.fig .v{font-size:clamp(26px,3.4vw,38px);font-weight:700;color:var(--strong);line-height:1.1;font-variant-numeric:tabular-nums}
+.fig .s{font-size:13px;color:var(--mute)}
+#marketLine{color:var(--ink);font-size:17px}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:8px}
+@media(max-width:800px){.steps{grid-template-columns:minmax(0,1fr)}}
+.step{border-top:2px solid var(--line);padding-top:12px}
+.step p{font-size:15px;color:var(--ink)}
+.real{border-top:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+@media(max-width:800px){.cols{grid-template-columns:minmax(0,1fr)}}
+ul{margin:0;padding-left:20px}
+li{margin-bottom:6px;max-width:68ch}
+code{background:var(--el2);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:14px;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+@media(prefers-reduced-motion:no-preference){.seg label,button{transition:background .12s}}
+</style>
+</head>
+<body>
+<header class="band">
+  <div class="wrap">
+    <h1>Intraday bot simulator</h1>
+    <p class="lede">Watch the paper bot's strategy trade a made-up stock, one day at a time. Every price on this page is simulated in your browser: no real market data, no broker, no money.</p>
+  </div>
+</header>
+
+<main>
+<section class="band work">
+  <div class="wrap grid">
+    <div class="panel stage">
+      <div class="daynav">
+        <div class="lab" id="dayLabel">Day 1 <span>of 120</span></div>
+        <button id="prev" aria-label="Previous day">‹ Prev</button>
+        <button id="next" aria-label="Next day">Next ›</button>
+        <button id="nextTrade">Next trade day</button>
+      </div>
+      <input type="range" id="day" min="1" max="120" value="1" aria-label="Trading day">
+      <div class="legend" aria-hidden="true">
+        <span><i style="border-color:var(--ink)"></i>Price</span>
+        <span><i class="bandsw"></i>Noise band</span>
+        <span><i style="border-top:2px dashed var(--vw)"></i>VWAP</span>
+        <span><b style="color:var(--up)">▲</b>Buy</span>
+        <span><b style="color:var(--down)">▼</b>Sell short</span>
+        <span><b style="color:var(--strong)">○</b>Exit</span>
+      </div>
+      <div class="chartbox">
+        <svg id="dayChart" role="img" aria-label="Price chart for the selected day"></svg>
+        <div class="tip" id="dayTip" hidden></div>
+      </div>
+      <p id="daySummary"></p>
+      <div class="scroll"><table id="dayTrades"></table></div>
+    </div>
+
+    <aside class="panel" aria-label="Settings">
+      <fieldset>
+        <legend>Simulated market</legend>
+        <div class="seg">
+          <input type="radio" name="market" id="mk-none" value="none"><label for="mk-none">No pattern</label>
+          <input type="radio" name="market" id="mk-trend" value="trend"><label for="mk-trend">Trend days</label>
+          <input type="radio" name="market" id="mk-chop" value="chop"><label for="mk-chop">Choppy</label>
+        </div>
+        <p id="marketNote"></p>
+      </fieldset>
+      <div class="field">
+        <label class="flab" for="bandw">Band width <output id="bandOut">×1.0</output></label>
+        <input type="range" id="bandw" min="0.5" max="2" step="0.1" value="1">
+      </div>
+      <div class="field">
+        <label class="flab" for="every">Check the market every</label>
+        <select id="every"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select>
+      </div>
+      <div class="field">
+        <label class="flab" for="lev">Leverage</label>
+        <select id="lev"><option value="1">1× (no borrowing)</option><option value="2">2×</option><option value="4">4× (the most allowed)</option></select>
+      </div>
+      <label class="check"><input type="checkbox" id="longOnly"> Long only (never sell short)</label>
+      <label class="check"><input type="checkbox" id="costs"> Include trading costs</label>
+      <div class="btns">
+        <button class="primary" id="reseed">New random market</button>
+        <button id="reset">Back to the bot's settings</button>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<section class="band results">
+  <div class="wrap">
+    <h2 id="finding">Results</h2>
+    <p id="marketLine"></p>
+    <div class="figs" id="figs"></div>
+    <div class="chartbox">
+      <svg id="eqChart" role="img" aria-label="Running result of the bot against holding, day by day"></svg>
+      <div class="tip" id="eqTip" hidden></div>
+    </div>
+    <p class="note">Running result over all 120 simulated days. Click the chart to open that day above. Starts with $100,000 of pretend money.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>How the bot decides</h2>
+    <div class="steps">
+      <div class="step">
+        <h3>Measure the usual move</h3>
+        <p>For every minute of the day, the bot averages how far the price had moved from the open at that minute over the last 14 days. That sets a band around the day's starting price: moves inside it are just noise.</p>
+      </div>
+      <div class="step">
+        <h3>Act only on a breakout</h3>
+        <p>Every 30 minutes it checks. Above the band and above VWAP (the day's average traded price): buy. Below the band and below VWAP: sell short. Anywhere else: get out and wait.</p>
+      </div>
+      <div class="step">
+        <h3>Flat by the close</h3>
+        <p>It never holds overnight. Orders fill at the next minute's opening price, and each share pays about $0.008 a trade in spread and slippage when costs are on.</p>
+      </div>
+    </div>
+    <p class="note">The rules come from Zarattini, Aziz and Barbon (2024), "Beat the Market", which tested them on the S&amp;P 500 fund SPY.</p>
+  </div>
+</section>
+
+<section class="band real">
+  <div class="wrap cols">
+    <div>
+      <h2>What this can't tell you</h2>
+      <ul>
+        <li>These markets are invented. "Trend days" is built to contain the pattern the strategy hunts for, so it should win there. With no pattern, any profit or loss beyond the costs is luck, and luck alone moves a 120-day result by several percent.</li>
+        <li>Whether real SPY has enough trend days is the real question. The project's backtester answers it on years of real minute prices, with a pass/fail check.</li>
+        <li>This page is a simplified copy of the rules. The real bot also keeps a protective stop at the broker, stops for the day after a 3% loss, and leaves a minute before the close.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Trying the real paper bot</h2>
+      <ul>
+        <li>It trades Alpaca's paper account: real prices, fake money. There is no real-money mode.</li>
+        <li>It runs on your own computer during US market hours, 9:30 to 16:00 New York time.</li>
+        <li>You need Node.js, a free Alpaca account and its paper keys. Setup steps are in the README, under "Paper-trading bot".</li>
+      </ul>
+      <p style="margin-top:12px"><a href="https://github.com/elias-b33/tradingtracker/tree/claude/practical-ptolemy-dibrzi">The code on GitHub</a></p>
+    </div>
+  </div>
+</section>
+</main>
+
+<script id="engine">
+// Simulated prices and a browser copy of the strategy's rules (no DOM here).
+window.BotSim = (() => {
+  const N = 390, WARM = 14, COST = 0.008, SEC = 20.6e-6;
+  const rng = (seed) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const gauss = (r) => {
+    let u = 0;
+    while (u === 0) u = r();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r());
+  };
+  const cents = (x) => Math.round(x * 100) / 100;
+
+  // A 390-minute day of 1-minute bars per day: 1% daily volatility, plus a
+  // steady drift on about a third of days ("trend") or a pull back toward the
+  // open ("chop").
+  function simulate(market, seed, days) {
+    const r = rng(seed * 7919 + 13);
+    const vol = 0.01, mVol = vol / Math.sqrt(N), gap = vol * 0.4;
+    let p = 500;
+    const out = [];
+    for (let d = 0; d < WARM + days; d++) {
+      p *= Math.exp(gap * gauss(r));
+      const open = p;
+      let drift = 0, start = N;
+      if (market === "trend" && r() < 0.35) {
+        start = Math.floor(r() * 90);
+        drift = ((r() < 0.5 ? -1 : 1) * vol * (0.8 + r())) / (N - start);
+      }
+      const kappa = market === "chop" ? 0.003 : 0;
+      const bars = [];
+      for (let i = 0; i < N; i++) {
+        const o = p;
+        let h = o, l = o;
+        for (let s = 0; s < 4; s++) {
+          p *= Math.exp((i >= start ? drift / 4 : 0) - (kappa / 4) * Math.log(p / open) + (mVol / 2) * gauss(r));
+          if (p > h) h = p;
+          if (p < l) l = p;
+        }
+        const c = p;
+        bars.push({ o: cents(o), h: cents(h), l: cents(l), c: cents(c), v: Math.round(20000 + r() * 80000), vw: cents((h + l + c) / 3) });
+      }
+      out.push(bars);
+    }
+    return out;
+  }
+
+  const addMoves = (sum, bars, sign) => {
+    const o = bars[0].o;
+    for (let k = 1; k <= N; k++) sum[k] += sign * Math.abs(bars[k - 1].c / o - 1);
+  };
+
+  // The noise-area rules with the VWAP exit, decided on a bar's close and
+  // filled at the next bar's open, flat at the close.
+  function run(days, opt) {
+    const equity0 = 100000;
+    let equity = equity0;
+    const out = [], curve = [{ day: 0, bot: 0, hold: 0 }];
+    const firstOpen = days[WARM][0].o;
+    const sum = new Float64Array(N + 1);
+    for (let d = 0; d < WARM; d++) addMoves(sum, days[d], 1);
+    for (let s = WARM; s < days.length; s++) {
+      const bars = days[s], open = bars[0].o, prevClose = days[s - 1][N - 1].c;
+      const hi = Math.max(open, prevClose), lo = Math.min(open, prevClose);
+      const upper = new Float64Array(N + 1), lower = new Float64Array(N + 1), vwap = new Float64Array(N + 1);
+      for (let k = 1; k <= N; k++) {
+        const sigma = sum[k] / WARM;
+        upper[k] = hi * (1 + opt.band * sigma);
+        lower[k] = lo * (1 - opt.band * sigma);
+      }
+      const startEq = equity, shares = Math.floor((equity * opt.lev) / open);
+      const trades = [], checks = [];
+      let pos = 0, pending = null, entry = null, pv = 0, vv = 0;
+      vwap[0] = open;
+      const close = (i, price, why) => {
+        const gross = entry.side * shares * (price - entry.price);
+        const cost = opt.costs ? 2 * COST * shares + SEC * shares * (entry.side === 1 ? price : entry.price) : 0;
+        const pnl = gross - cost;
+        equity += pnl;
+        trades.push({ side: entry.side, inK: entry.i, inP: entry.price, outK: i, outP: price, why, pnl, ret: pnl / startEq });
+        pos = 0;
+        entry = null;
+      };
+      for (let i = 0; i < N; i++) {
+        const b = bars[i];
+        if (pending !== null && shares > 0) {
+          if (pos !== 0) close(i, b.o, pending === -pos ? "reversed" : "signal");
+          if (pending !== 0) {
+            pos = pending;
+            entry = { side: pending, i, price: b.o };
+          }
+          pending = null;
+        }
+        pv += b.vw * b.v;
+        vv += b.v;
+        vwap[i + 1] = vv > 0 ? pv / vv : b.c;
+        const k = i + 1;
+        if (k < N && k % opt.every === 0) {
+          const price = b.c, vw = vwap[k];
+          let target = 0;
+          if (price > Math.max(upper[k], vw)) target = 1;
+          else if (!opt.longOnly && price < Math.min(lower[k], vw)) target = -1;
+          checks.push({ k, price, vwap: vw, upper: upper[k], lower: lower[k], from: pos, target });
+          pending = target !== pos ? target : null;
+        }
+      }
+      if (pos !== 0) close(N - 1, bars[N - 1].c, "close");
+      out.push({ bars, upper, lower, vwap, trades, checks, shares, startEq, endEq: equity, ret: equity / startEq - 1 });
+      curve.push({ day: s - WARM + 1, bot: equity / equity0 - 1, hold: bars[N - 1].c / firstOpen - 1 });
+      addMoves(sum, bars, 1);
+      addMoves(sum, days[s - WARM], -1);
+    }
+    return { days: out, curve, equity0, equity };
+  }
+
+  return { N, simulate, run };
+})();
+</script>
+
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const { N, simulate, run } = window.BotSim;
+  const DAYS = 120;
+  const DEFAULTS = { market: "trend", band: 1, every: 30, lev: 1, longOnly: false, costs: true };
+  const NOTES = {
+    none: "A pure random walk with no pattern at all. On average the strategy just loses its trading costs here, but any one market can swing several percent either way by luck. Try a few new random markets.",
+    trend: "About one day in three drifts steadily one way after the open: the pattern the strategy hunts for. It should come out ahead, though not on every market.",
+    chop: "Prices keep drifting back toward the day's open, so breakouts fail. The strategy buys high, sells low and loses heavily.",
+  };
+  let state = { ...DEFAULTS, seed: 1, day: 0 };
+  let prices = null, pricesKey = "", R = null;
+
+  const pct = (x, d = 1) => `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(d)}%`;
+  const money = (x) => `${x < 0 ? "−" : "+"}$${Math.abs(x).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  const hm = (k) => { const m = 570 + k; return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
+  const sideName = (s) => (s === 1 ? "Long" : "Short");
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+  function niceTicks(a, b, n) {
+    const raw = (b - a) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+    const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+    const out = [];
+    for (let v = Math.ceil(a / step) * step; v <= b + 1e-9; v += step) out.push(+v.toFixed(10));
+    return out;
+  }
+
+  // ------------------------------------------------------------ compute
+  function compute() {
+    const key = `${state.market}:${state.seed}`;
+    if (key !== pricesKey) {
+      prices = simulate(state.market, state.seed, DAYS);
+      pricesKey = key;
+    }
+    R = run(prices, { band: state.band, every: state.every, lev: state.lev, longOnly: state.longOnly, costs: state.costs });
+  }
+
+  // ------------------------------------------------------------ day chart
+  const day = { svg: $("dayChart"), tip: $("dayTip"), geo: null };
+
+  function drawDay() {
+    const svg = day.svg, W = svg.clientWidth, H = svg.clientHeight;
+    if (!W || !H || !R) return;
+    const d = R.days[state.day], bars = d.bars;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < N; i++) { lo = Math.min(lo, bars[i].l, d.lower[i + 1]); hi = Math.max(hi, bars[i].h, d.upper[i + 1]); }
+    const padY = (hi - lo) * 0.06; lo -= padY; hi += padY;
+    const P = { l: 8, r: W < 520 ? 74 : 92, t: 12, b: 26 };
+    const x = (m) => P.l + (m / N) * (W - P.l - P.r);
+    const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+    day.geo = { x, y, P, W, H };
+    const line = (pts) => pts.map(([m, v], j) => `${j ? "L" : "M"}${x(m).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const ks = Array.from({ length: N }, (_, j) => j + 1);
+    let s = "";
+    // grid and axes
+    for (const v of niceTicks(lo, hi, 5)) {
+      s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/>`;
+      s += `<text x="${P.l + 2}" y="${y(v) - 4}" class="halo">${v.toFixed(v % 1 ? 1 : 0)}</text>`;
+    }
+    for (let k = state.every; k < N; k += state.every) {
+      s += `<line x1="${x(k)}" x2="${x(k)}" y1="${P.t}" y2="${H - P.b}" stroke="#262626" stroke-dasharray="2 4"/>`;
+    }
+    for (let k = 30; k <= N; k += 60) {
+      const narrow = W < 520 && (k - 30) % 120;
+      if (!narrow) s += `<text x="${x(k)}" y="${H - 8}" text-anchor="middle">${hm(k)}</text>`;
+    }
+    // noise band
+    const up = ks.map((k) => [k, d.upper[k]]), dn = ks.map((k) => [k, d.lower[k]]);
+    s += `<path d="${line(up)}${line([...dn].reverse()).replace("M", "L")}Z" fill="rgba(76,125,255,.13)"/>`;
+    s += `<path d="${line(up)}" fill="none" stroke="var(--band)" stroke-width="1.5"/>`;
+    s += `<path d="${line(dn)}" fill="none" stroke="var(--band)" stroke-width="1.5"/>`;
+    // holding strips along the foot
+    for (const t of d.trades) {
+      const x1 = x(t.inK), x2 = x(t.why === "close" ? N : t.outK);
+      s += `<rect x="${x1}" y="${H - P.b - 5}" width="${Math.max(2, x2 - x1)}" height="4" rx="2" fill="${t.side === 1 ? "var(--up)" : "var(--down)"}"/>`;
+    }
+    s += `<path d="${line(ks.map((k) => [k, d.vwap[k]]))}" fill="none" stroke="var(--vw)" stroke-width="2" stroke-dasharray="6 4"/>`;
+    s += `<path d="${line([[0, bars[0].o], ...bars.map((b, i) => [i + 1, b.c])])}" fill="none" stroke="var(--ink)" stroke-width="1.6" stroke-linejoin="round"/>`;
+    // trades
+    for (const t of d.trades) {
+      const ex = x(t.inK), ey = y(t.inP), c = t.side === 1 ? "var(--up)" : "var(--down)";
+      const tri = t.side === 1 ? `M${ex},${ey - 9}L${ex - 7},${ey + 4}L${ex + 7},${ey + 4}Z` : `M${ex},${ey + 9}L${ex - 7},${ey - 4}L${ex + 7},${ey - 4}Z`;
+      s += `<path d="${tri}" fill="${c}" stroke="var(--el)" stroke-width="2"/>`;
+      s += `<text x="${ex}" y="${t.side === 1 ? ey - 14 : ey + 22}" text-anchor="middle" class="halo" style="fill:var(--strong)">${t.side === 1 ? "Buy" : "Short"}</text>`;
+      const ox = x(t.why === "close" ? N : t.outK), oy = y(t.outP);
+      s += `<circle cx="${ox}" cy="${oy}" r="5.5" fill="var(--el)" stroke="var(--strong)" stroke-width="2"/>`;
+      s += `<text x="${ox}" y="${t.side === 1 ? oy + 20 : oy - 12}" text-anchor="${ox > W - P.r - 30 ? "end" : "middle"}" class="halo" style="fill:var(--strong)">Out</text>`;
+    }
+    // direct labels in the right gutter, pushed apart
+    const ends = [
+      { y: y(d.upper[N]), t: "Upper band", c: "var(--band)" },
+      { y: y(d.lower[N]), t: "Lower band", c: "var(--band)" },
+      { y: y(d.vwap[N]), t: "VWAP", c: "var(--vw)" },
+      { y: y(bars[N - 1].c), t: bars[N - 1].c.toFixed(2), c: "var(--strong)" },
+    ].sort((a, b) => a.y - b.y);
+    for (let j = 1; j < ends.length; j++) ends[j].y = Math.max(ends[j].y, ends[j - 1].y + 15);
+    const over = ends[ends.length - 1].y - (H - P.b);
+    if (over > 0) for (let j = ends.length - 1; j >= 0; j--) ends[j].y = Math.min(ends[j].y, (j === ends.length - 1 ? H - P.b : ends[j + 1].y - 15));
+    for (const e of ends) s += `<text x="${W - P.r + 8}" y="${e.y + 4}" style="fill:${e.c}">${e.t}</text>`;
+    s += `<g id="dayHover" visibility="hidden"><line id="dhLine" y1="${P.t}" y2="${H - P.b}" stroke="#5d606b"/><circle id="dhDot" r="4" fill="var(--strong)" stroke="var(--el)" stroke-width="2"/></g>`;
+    s += `<rect x="${P.l}" y="${P.t}" width="${W - P.l - P.r}" height="${H - P.t - P.b}" fill="transparent" id="dayHit"/>`;
+    svg.innerHTML = s;
+  }
+
+  function dayHover(ev) {
+    if (!day.geo || !R) return;
+    const { x, y, P, W } = day.geo, box = day.svg.getBoundingClientRect();
+    const px = ev.clientX - box.left;
+    const k = Math.max(1, Math.min(N, Math.round(((px - P.l) / (W - P.l - P.r)) * N)));
+    const d = R.days[state.day], price = d.bars[k - 1].c;
+    const holding = d.trades.find((t) => k > t.inK && (t.why === "close" ? k <= N : k <= t.outK));
+    const check = d.checks.find((c) => c.k === k);
+    $("dhLine").setAttribute("x1", x(k)); $("dhLine").setAttribute("x2", x(k));
+    $("dhDot").setAttribute("cx", x(k)); $("dhDot").setAttribute("cy", y(price));
+    $("dayHover").setAttribute("visibility", "visible");
+    const row = (a, b) => `<div class="row"><span>${a}</span><b>${b}</b></div>`;
+    let html = `<b>${hm(k)}</b>${row("Price", price.toFixed(2))}${row("Upper band", d.upper[k].toFixed(2))}${row("VWAP", d.vwap[k].toFixed(2))}${row("Lower band", d.lower[k].toFixed(2))}${row("Holding", holding ? sideName(holding.side) : "Nothing")}`;
+    if (check) html += `<div class="why">Check: ${esc(explain(check))}</div>`;
+    const tip = day.tip;
+    tip.innerHTML = html;
+    tip.hidden = false;
+    const tw = tip.offsetWidth, left = x(k) + 14 + tw > W ? x(k) - 14 - tw : x(k) + 14;
+    tip.style.left = `${Math.max(0, left)}px`;
+    tip.style.top = `${Math.max(0, Math.min(y(price) - 40, day.svg.clientHeight - tip.offsetHeight))}px`;
+  }
+
+  function explain(c) {
+    const where = c.price > c.upper ? "above the band" : c.price < c.lower ? "below the band" : "inside the band";
+    const vw = c.price > c.vwap ? "above VWAP" : "below VWAP";
+    const act =
+      c.target === c.from ? (c.target === 0 ? "stay out" : `stay ${sideName(c.target).toLowerCase()}`)
+      : c.target === 1 ? "buy at the next minute" : c.target === -1 ? "sell short at the next minute" : "get out at the next minute";
+    return `${where}, ${vw}: ${act}.`;
+  }
+
+  function hideDayHover() {
+    day.tip.hidden = true;
+    $("dayHover")?.setAttribute("visibility", "hidden");
+  }
+
+  // ------------------------------------------------------------ equity chart
+  const eq = { svg: $("eqChart"), tip: $("eqTip"), geo: null };
+
+  function drawEq() {
+    const svg = eq.svg, W = svg.clientWidth, H = svg.clientHeight;
+    if (!W || !H || !R) return;
+    const c = R.curve;
+    let lo = 0, hi = 0;
+    for (const p of c) { lo = Math.min(lo, p.bot, p.hold); hi = Math.max(hi, p.bot, p.hold); }
+    const pad = Math.max((hi - lo) * 0.08, 0.005); lo -= pad; hi += pad;
+    const P = { l: 8, r: W < 520 ? 104 : 124, t: 10, b: 26 };
+    const x = (dd) => P.l + (dd / DAYS) * (W - P.l - P.r);
+    const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+    eq.geo = { x, y, P, W, H };
+    let s = "";
+    for (const v of niceTicks(lo, hi, 4)) {
+      s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${Math.abs(v) < 1e-9 ? "#3d3d3d" : "var(--grid)"}"/>`;
+      s += `<text x="${P.l + 2}" y="${y(v) - 4}" class="halo" style="stroke:#0a0a0a">${pct(v, 0)}</text>`;
+    }
+    for (const dd of niceTicks(0, DAYS, 6)) if (dd > 0) s += `<text x="${x(dd)}" y="${H - 8}" text-anchor="middle">Day ${dd}</text>`;
+    const cur = x(state.day + 1);
+    s += `<line x1="${cur}" x2="${cur}" y1="${P.t}" y2="${H - P.b}" stroke="var(--acc)" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+    const path = (key) => c.map((p, j) => `${j ? "L" : "M"}${x(p.day).toFixed(1)},${y(p[key]).toFixed(1)}`).join("");
+    s += `<path d="${path("hold")}" fill="none" stroke="var(--mute)" stroke-width="2"/>`;
+    s += `<path d="${path("bot")}" fill="none" stroke="var(--band)" stroke-width="2"/>`;
+    const last = c[c.length - 1];
+    const ends = [
+      { y: y(last.bot), t: `Bot ${pct(last.bot)}`, c: "var(--band)" },
+      { y: y(last.hold), t: `Holding ${pct(last.hold)}`, c: "var(--ink)" },
+    ].sort((a, b) => a.y - b.y);
+    if (ends[1].y - ends[0].y < 16) { const m = (ends[0].y + ends[1].y) / 2; ends[0].y = m - 8; ends[1].y = m + 8; }
+    for (const e of ends) s += `<text x="${W - P.r + 8}" y="${e.y + 4}" style="fill:${e.c}">${e.t}</text>`;
+    s += `<g id="eqHover" visibility="hidden"><line id="ehLine" y1="${P.t}" y2="${H - P.b}" stroke="#5d606b"/><circle id="ehBot" r="4" fill="var(--band)" stroke="#0a0a0a" stroke-width="2"/><circle id="ehHold" r="4" fill="var(--mute)" stroke="#0a0a0a" stroke-width="2"/></g>`;
+    svg.innerHTML = s;
+  }
+
+  function eqDayAt(ev) {
+    const { P, W } = eq.geo, box = eq.svg.getBoundingClientRect();
+    return Math.max(1, Math.min(DAYS, Math.round(((ev.clientX - box.left - P.l) / (W - P.l - P.r)) * DAYS)));
+  }
+
+  function eqHover(ev) {
+    if (!eq.geo || !R) return;
+    const { x, y, W } = eq.geo, dd = eqDayAt(ev), p = R.curve[dd], d = R.days[dd - 1];
+    $("ehLine").setAttribute("x1", x(dd)); $("ehLine").setAttribute("x2", x(dd));
+    $("ehBot").setAttribute("cx", x(dd)); $("ehBot").setAttribute("cy", y(p.bot));
+    $("ehHold").setAttribute("cx", x(dd)); $("ehHold").setAttribute("cy", y(p.hold));
+    $("eqHover").setAttribute("visibility", "visible");
+    const row = (a, b) => `<div class="row"><span>${a}</span><b>${b}</b></div>`;
+    eq.tip.innerHTML = `<b>Day ${dd}</b>${row("Bot so far", pct(p.bot))}${row("Holding so far", pct(p.hold))}${row("That day", d.trades.length ? pct(d.ret, 2) : "no trade")}`;
+    eq.tip.hidden = false;
+    const tw = eq.tip.offsetWidth, left = x(dd) + 14 + tw > W ? x(dd) - 14 - tw : x(dd) + 14;
+    eq.tip.style.left = `${Math.max(0, left)}px`;
+    eq.tip.style.top = "8px";
+  }
+
+  // ------------------------------------------------------------ text
+  function renderDayText() {
+    const d = R.days[state.day];
+    $("dayLabel").innerHTML = `Day ${state.day + 1} <span>of ${DAYS}</span>`;
+    $("day").value = String(state.day + 1);
+    $("prev").disabled = state.day === 0;
+    $("next").disabled = state.day === DAYS - 1;
+    const sum = $("daySummary"), table = $("dayTrades");
+    if (!d.trades.length) {
+      const near = d.checks.filter((c) => c.price > c.upper || c.price < c.lower).length;
+      sum.textContent = near
+        ? `No trade today: the price left the band ${near === 1 ? "once" : `${near} times`} at a check, but VWAP disagreed.`
+        : `No trade today: the price was inside the band at all ${d.checks.length} checks.`;
+      table.innerHTML = "";
+    } else {
+      sum.innerHTML = `Day result: <b class="${d.ret >= 0 ? "pos" : "neg"}">${pct(d.ret, 2)}</b> (${money(d.endEq - d.startEq)}) on ${d.shares.toLocaleString("en-US")} shares. Hover the chart to see each check.`;
+      table.innerHTML =
+        `<thead><tr><th>Side</th><th>In</th><th>Out</th><th class="num">Result</th></tr></thead><tbody>` +
+        d.trades.map((t) => `<tr><td class="${t.side === 1 ? "side-l" : "side-s"}">${sideName(t.side)}</td><td>${hm(t.inK)} at ${t.inP.toFixed(2)}</td><td>${t.why === "close" ? "16:00" : hm(t.outK)} at ${t.outP.toFixed(2)}${t.why === "close" ? " (close)" : ""}</td><td class="num ${t.pnl >= 0 ? "pos" : "neg"}">${money(t.pnl)}</td></tr>`).join("") +
+        `</tbody>`;
+    }
+    day.svg.setAttribute("aria-label", `Day ${state.day + 1}: ${sum.textContent}`);
+  }
+
+  function renderResults() {
+    const last = R.curve[R.curve.length - 1];
+    const trades = R.days.flatMap((d) => d.trades);
+    const wins = trades.filter((t) => t.pnl > 0).length;
+    let peak = R.equity0, worst = 0, eqv = R.equity0;
+    for (const d of R.days) { eqv = d.endEq; peak = Math.max(peak, eqv); worst = Math.min(worst, eqv / peak - 1); }
+    const traded = R.days.filter((d) => d.trades.length).length;
+    $("finding").textContent =
+      last.bot > last.hold
+        ? `On this market the bot beat holding: ${pct(last.bot)} against ${pct(last.hold)}`
+        : `On this market the bot trailed holding: ${pct(last.bot)} against ${pct(last.hold)}`;
+    $("marketLine").textContent = NOTES[state.market];
+    const fig = (k, v, s2) => `<div class="fig"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s2}</div></div>`;
+    $("figs").innerHTML =
+      fig("Bot after 120 days", pct(last.bot), money(R.equity - R.equity0)) +
+      fig("Holding the market", pct(last.hold), "bought on day 1, never sold") +
+      fig("Trades", trades.length, trades.length ? `${Math.round((wins / trades.length) * 100)}% winners, ${traded} days traded` : "no trades") +
+      fig("Worst drop", pct(worst), "from a high, end of day");
+  }
+
+  // ------------------------------------------------------------ controls
+  function syncControls() {
+    $(`mk-${state.market}`).checked = true;
+    $("bandw").value = String(state.band);
+    $("bandOut").textContent = `×${state.band.toFixed(1)}`;
+    $("every").value = String(state.every);
+    $("lev").value = String(state.lev);
+    $("longOnly").checked = state.longOnly;
+    $("costs").checked = state.costs;
+    $("marketNote").textContent = NOTES[state.market];
+  }
+
+  function save() {
+    window.claude?.hot?.snapshot?.(() => state);
+  }
+
+  function update(recompute = true) {
+    if (recompute) compute();
+    syncControls();
+    renderDayText();
+    renderResults();
+    drawDay();
+    drawEq();
+    hideDayHover();
+    save();
+  }
+
+  function setDay(i) {
+    state.day = Math.max(0, Math.min(DAYS - 1, i));
+    update(false);
+  }
+
+  function start(saved) {
+    if (saved && typeof saved === "object" && saved.market) state = { ...state, ...saved };
+    for (const r of document.querySelectorAll("input[name=market]")) {
+      r.addEventListener("change", () => { state.market = r.value; update(); });
+    }
+    $("bandw").addEventListener("input", (e) => { state.band = Number(e.target.value); update(); });
+    $("every").addEventListener("change", (e) => { state.every = Number(e.target.value); update(); });
+    $("lev").addEventListener("change", (e) => { state.lev = Number(e.target.value); update(); });
+    $("longOnly").addEventListener("change", (e) => { state.longOnly = e.target.checked; update(); });
+    $("costs").addEventListener("change", (e) => { state.costs = e.target.checked; update(); });
+    $("reseed").addEventListener("click", () => { state.seed += 1; update(); });
+    $("reset").addEventListener("click", () => { state = { ...state, ...DEFAULTS, market: state.market }; update(); });
+    $("prev").addEventListener("click", () => setDay(state.day - 1));
+    $("next").addEventListener("click", () => setDay(state.day + 1));
+    $("nextTrade").addEventListener("click", () => {
+      for (let j = 1; j <= DAYS; j++) {
+        const i = (state.day + j) % DAYS;
+        if (R.days[i].trades.length) return setDay(i);
+      }
+    });
+    $("day").addEventListener("input", (e) => setDay(Number(e.target.value) - 1));
+    document.addEventListener("keydown", (e) => {
+      if (e.target.closest?.("input,select,textarea")) return;
+      if (e.key === "ArrowLeft") setDay(state.day - 1);
+      if (e.key === "ArrowRight") setDay(state.day + 1);
+    });
+    day.svg.addEventListener("pointermove", dayHover);
+    day.svg.addEventListener("pointerleave", hideDayHover);
+    eq.svg.addEventListener("pointermove", eqHover);
+    eq.svg.addEventListener("pointerleave", () => { eq.tip.hidden = true; $("eqHover")?.setAttribute("visibility", "hidden"); });
+    eq.svg.addEventListener("click", (ev) => { if (eq.geo) setDay(eqDayAt(ev) - 1); });
+    const ro = new ResizeObserver(() => { drawDay(); drawEq(); });
+    ro.observe(day.svg);
+    ro.observe(eq.svg);
+    if (state.day === 0 && !(saved && saved.market)) {
+      compute();
+      const first = R.days.findIndex((d) => d.trades.length);
+      if (first > 0) state.day = first;
+    }
+    update();
+  }
+
+  const hot = window.claude?.hot;
+  if (hot?.ready) hot.ready((data) => start(data));
+  else start(hot?.data ?? {});
+}
+</script>
+</body>
+</html>
